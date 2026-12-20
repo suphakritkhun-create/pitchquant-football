@@ -1,0 +1,27 @@
+{
+  "name": "pitchquant-football-analytics",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Football match analysis & prediction platform: Poisson goal model, Asian handicap / Over-Under / 1X2 market analysis, settlement engine, performance dashboard and backtesting.",
+  "type": "module",
+  "scripts": {
+    "dev": "node scripts/build.mjs --watch & node scripts/serve.mjs",
+    "build": "node scripts/build.mjs",
+    "preview": "node scripts/serve.mjs",
+    "typecheck": "tsc --noEmit -p .",
+    "test": "node --import tsx --test tests/*.test.ts"
+  },
+  "dependencies": {
+    "react": "^19.2.0",
+    "react-dom": "^19.2.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "@types/react": "^19.2.0",
+    "@types/react-dom": "^19.2.0",
+    "esbuild": "^0.25.0",
+    "tsx": "^4.20.0",
+    "typescript": "^5.9.0"
+  },
+  "engines": { "node": ">=20" }
+}
