@@ -4,7 +4,7 @@
  * - User data (predictions/history) lives in localStorage, never in this cache, so it can never be stale.
  * - Cross-origin requests (fonts, Supabase API) are not touched.
  * __BUILD__ is replaced at build time so every deployment gets a fresh cache name. */
-const VERSION = 'mxw393du';
+const VERSION = 'mxww39mc';
 const CACHE = 'pitchquant-' + VERSION;
 self.addEventListener('install', (e) => { self.skipWaiting(); e.waitUntil(caches.open(CACHE).then((c) => c.addAll(['./', 'index.html', 'app.js', 'styles.css', 'manifest.webmanifest', 'icons/icon-192.png']).catch(() => {}))); });
 self.addEventListener('activate', (e) => {
