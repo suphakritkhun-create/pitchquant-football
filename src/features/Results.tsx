@@ -86,9 +86,10 @@ export function ResultsBody({ record, only }: { record: PredictionRecord; only?:
             <div className="eyebrow">{i.league || 'แมตช์'} · {fmtDateTh(i.date)} {i.time}</div>
             <h2 className="h-lg">{i.home} <span className="dim">พบ</span> {i.away}</h2>
           </div>
-          <div className="row">{record.isDemo && <span className="badge demo">ข้อมูลตัวอย่าง</span>}{a.quality.limited && <span className="badge warn">ข้อมูลจำกัด</span>}<span className="badge">ความน่าเชื่อถือของข้อมูล {fmtPct(a.quality.score, 0)} · {relTh(f.reliabilityLabel)}</span></div>
+          <div className="row"><span className="badge" title="เวอร์ชันโมเดลที่ใช้วิเคราะห์">{a.modelVersion ?? 'pitchquant-1.0'}</span>{record.isDemo && <span className="badge demo">ข้อมูลตัวอย่าง</span>}{a.quality.limited && <span className="badge warn">ข้อมูลจำกัด</span>}<span className="badge">ความน่าเชื่อถือของข้อมูล {fmtPct(a.quality.score, 0)} · {relTh(f.reliabilityLabel)}</span></div>
         </div>
         {f.warnings.map((w) => <Callout key={w} tone="warn">{w}</Callout>)}
+        {a.hybrid && <HybridPanel a={a} />}
         <div className="grid g4">
           <Stat k="ประตูที่คาดหมาย" v={`${a.lambda.home.toFixed(2)} – ${a.lambda.away.toFixed(2)}`} d={`รวม ${a.lambda.total.toFixed(2)}`} />
           <Stat k="1X2 ตามโมเดล" v={<span style={{ fontSize: 15 }}>{fmtPct(a.model1x2.home, 0)} · {fmtPct(a.model1x2.draw, 0)} · {fmtPct(a.model1x2.away, 0)}</span>} />
@@ -145,6 +146,58 @@ export function ResultsBody({ record, only }: { record: PredictionRecord; only?:
           <div className="muted" style={{ fontSize: 12.5 }}>สกอร์ที่เป็นไปได้มากที่สุด: {a.topScores.map((s) => `${s.home}-${s.away} (${fmtPct(s.p)})`).join(', ')}. ความไม่แน่นอนของข้อมูล ±{(a.uncertainty * 100).toFixed(0)}% ของประตูที่คาดหมาย{a.agreement !== null ? `; ความสอดคล้องระหว่างสถิติกับตลาด ${(a.agreement * 100).toFixed(0)}%` : ''}{a.marketFit ? `; ความคลาดเคลื่อนของการฟิตตลาด ${(a.marketFit.rmse * 100).toFixed(1)} จุด%` : ''}</div>
         </div>
       </div>
+    </div>
+  );
+}
+
+const CLASS_TH: Record<string, string> = { high: 'คุณภาพข้อมูลสูง', medium: 'คุณภาพข้อมูลปานกลาง', low: 'คุณภาพข้อมูลต่ำ', insufficient: 'ข้อมูลไม่เพียงพอ' };
+const CLASS_TONE: Record<string, string> = { high: 'good', medium: 'warn', low: 'warn', insufficient: 'bad' };
+
+/** Hybrid model transparency: data quality (separate from confidence), per-model weights, and missing inputs. */
+function HybridPanel({ a }: { a: Analysis }) {
+  const h = a.hybrid!;
+  const [open, setOpen] = useState(false);
+  const pc = (x: number | null) => (x === null ? '–' : (x * 100).toFixed(0) + '%');
+  return (
+    <div className="panel">
+      <button type="button" className="ph" style={{ width: '100%', textAlign: 'left' }} onClick={() => setOpen((o) => !o)} aria-expanded={open}>
+        โมเดลผสม Hybrid 2.0 <span className={'badge ' + CLASS_TONE[h.dataClass]}>{CLASS_TH[h.dataClass]}</span>
+        <span className="badge">ข้อมูลครบ {(h.completeness * 100).toFixed(0)}%</span> <span className="muted">{open ? '▲' : '▼'}</span>
+      </button>
+      <div className="muted" style={{ fontSize: 12.5 }}>
+        ความครบถ้วนของข้อมูล ไม่เท่ากับความมั่นใจของโมเดล และไม่เท่ากับความน่าจะเป็น · เพดานความมั่นใจตามคุณภาพข้อมูลนี้ = {h.confidenceCap}
+      </div>
+      {h.singleModel && <Callout tone="warn">ผลนี้มาจากโมเดลเพียงตัวเดียว จึงยังไม่มีการเปรียบเทียบข้ามโมเดล ความมั่นใจถูกจำกัดไว้</Callout>}
+      {h.dataClass === 'insufficient' && <Callout tone="bad">ข้อมูลไม่เพียงพอ ระบบจึงไม่ให้ทรรศนะ (ไม่เดาข้อมูลที่ขาด)</Callout>}
+      {open && (
+        <div className="stack">
+          <div style={{ overflowX: 'auto' }}>
+            <table className="tbl">
+              <thead><tr><th>โมเดล</th><th>สถานะ</th><th>น้ำหนักจริง</th><th>เจ้าบ้าน</th><th>เสมอ</th><th>เยือน</th><th>สูง 2.5</th></tr></thead>
+              <tbody>
+                {h.components.map((c) => (
+                  <tr key={c.key}>
+                    <td>{c.name}</td>
+                    <td>{c.eligible ? 'ใช้งาน' : <span className="muted">ไม่ใช้: {c.reason}</span>}</td>
+                    <td className="mono">{c.eligible ? (c.weight * 100).toFixed(0) + '%' : '–'}</td>
+                    <td className="mono">{pc(c.p1x2?.home ?? null)}</td><td className="mono">{pc(c.p1x2?.draw ?? null)}</td><td className="mono">{pc(c.p1x2?.away ?? null)}</td>
+                    <td className="mono">{pc(c.pOver25)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          {h.elo?.eligible && <div className="muted" style={{ fontSize: 12.5 }}>เรทติ้ง Elo: เจ้าบ้าน {h.elo.homeRating!.toFixed(0)} ({h.elo.homeGames} นัด) · เยือน {h.elo.awayRating!.toFixed(0)} ({h.elo.awayGames} นัด) · {h.eloInitialNote}</div>}
+          {h.marketGap1x2 !== null && <div className="muted" style={{ fontSize: 12.5 }}>ส่วนต่างระหว่างโมเดลกับตลาด (1X2 รวมสัมบูรณ์): {(h.marketGap1x2 * 100).toFixed(1)} จุดเปอร์เซ็นต์</div>}
+          <div className="muted" style={{ fontSize: 12.5 }}>Dixon-Coles: {h.dixonColes.applied ? 'ใช้' : 'ไม่ใช้'} · {h.dixonColes.reason}</div>
+          {h.missing.length > 0 && (
+            <div>
+              <div className="lbl" style={{ marginBottom: 6 }}>ข้อมูลที่ขาด และผลกระทบ</div>
+              <ul className="muted" style={{ margin: 0, paddingLeft: 18, fontSize: 13 }}>{h.missing.map((m) => <li key={m.label}><b>{m.label}</b> — {m.impact}</li>)}</ul>
+            </div>
+          )}
+        </div>
+      )}
     </div>
   );
 }

@@ -74,7 +74,7 @@ export function entriesOf(records: PredictionRecord[], f: EntryFilter = {}): Ent
       if (f.market && f.market !== 'all' && f.market !== m) continue;
       const pick = pickOf(rec, m), bet = rec.bets[m];
       if (!pick || !bet) continue;
-      if (f.onlyRecommended && pick.tier === 'NO BET') continue;
+      if (f.onlyRecommended && (pick.tier === 'NO BET' || pick.tier === 'INSUFFICIENT DATA')) continue;
       out.push({ rec, market: m, pick, bet, date });
     }
   }

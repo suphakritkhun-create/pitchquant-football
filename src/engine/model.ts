@@ -24,6 +24,7 @@ import {
 import { bttsProb, outcome1x2, scoreMatrix, topScores, totalDistribution } from './poisson';
 import { deriveTeam, summarizeH2H, teamUsable, validateInput, type DerivedTeam, type H2HSummary } from './stats';
 import type { Dist5, MatchInput, Risk, Side, Tier } from './types';
+import { buildHybrid, MODEL_VERSION_V1, type HybridContext, type HybridMeta } from './hybrid/blend';
 
 export interface Explanation { factor: string; text: string }
 
@@ -60,7 +61,11 @@ export interface DataQuality {
 }
 
 export interface Analysis {
-  version: 1;
+  version: 1 | 2;
+  /** 'pitchquant-1.0' (original engine, also when absent) or 'hybrid-2.0'. Stored with every prediction. */
+  modelVersion?: string;
+  /** Present only for hybrid predictions: component reports, effective weights, data class. */
+  hybrid?: HybridMeta;
   generatedAt: string;
   config: ModelConfig;
   teams: { home: DerivedTeam; away: DerivedTeam; mu: number | null; attackHome: number | null; defenceHome: number | null; attackAway: number | null; defenceAway: number | null };
@@ -84,11 +89,11 @@ export interface Analysis {
 export class InsufficientDataError extends Error {}
 
 const clamp = (x: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, x));
-const TIER_RANK: Record<Tier, number> = { 'NO BET': 0, 'LOW VALUE': 1, 'MODERATE VALUE': 2, 'STRONG VALUE': 3 };
+const TIER_RANK: Record<Tier, number> = { 'INSUFFICIENT DATA': -1, 'NO BET': 0, 'LOW VALUE': 1, 'MODERATE VALUE': 2, 'STRONG VALUE': 3 };
 
 // ------------------------------------------------------------------ stats model
 
-interface StatsComp { home: number; away: number; mu: number; attackHome: number; defenceHome: number; attackAway: number; defenceAway: number; formHome: number; formAway: number }
+export interface StatsComp { home: number; away: number; mu: number; attackHome: number; defenceHome: number; attackAway: number; defenceAway: number; formHome: number; formAway: number }
 
 function statsComponent(dh: DerivedTeam, da: DerivedTeam, cfg: ModelConfig): StatsComp | null {
   if (!teamUsable(dh) || !teamUsable(da)) return null;
@@ -112,6 +117,8 @@ function statsComponent(dh: DerivedTeam, da: DerivedTeam, cfg: ModelConfig): Sta
 }
 
 // --------------------------------------------------------------- data quality
+
+const dataQualityScore = (inp: MatchInput, dh: DerivedTeam, da: DerivedTeam, h2h: H2HSummary | null, flags: { ah: boolean; ou: boolean; x2: boolean; open: number }) => dataQuality(inp, dh, da, h2h, flags).score;
 
 function dataQuality(inp: MatchInput, dh: DerivedTeam, da: DerivedTeam, h2h: H2HSummary | null, flags: { ah: boolean; ou: boolean; x2: boolean; open: number }): DataQuality {
   const comps: DataQuality['components'] = [];
@@ -163,7 +170,8 @@ function scan<T>(lh: number, la: number, sigma: number, cfg: ModelConfig, f: (m:
 
 // ------------------------------------------------------------------- analyse
 
-export function analyse(inp: MatchInput, cfg: ModelConfig = DEFAULT_CONFIG, now: Date = new Date()): Analysis {
+export function analyse(inp: MatchInput, cfg0: ModelConfig = DEFAULT_CONFIG, now: Date = new Date(), hybrid?: HybridContext): Analysis {
+  let cfg = cfg0;
   const errs = validateInput(inp);
   if (errs.length) throw new InsufficientDataError(errs.join(' '));
   const home = inp.info.home.trim(), away = inp.info.away.trim();
@@ -174,6 +182,13 @@ export function analyse(inp: MatchInput, cfg: ModelConfig = DEFAULT_CONFIG, now:
   const x2Move = analyseX2(inp.x2, home, away, cfg.devig);
   const ahC = ahMove.current, ouC = ouMove.current, x2C = x2Move.current;
 
+  // Hybrid mode: form is a separate component (no double counting) and Dixon-Coles is used only with enough matches.
+  let dcNote = { applied: cfg.rho !== 0, reason: 'ใช้ค่าปรับ Dixon-Coles ตามค่าตั้งต้น' };
+  if (hybrid) {
+    const enough = (dh.played ?? 0) >= 10 && (da.played ?? 0) >= 10;
+    dcNote = enough ? { applied: cfg.rho !== 0, reason: 'ทั้งสองทีมมีข้อมูลตั้งแต่ 10 นัด จึงใช้ค่าปรับ Dixon-Coles' } : { applied: false, reason: 'ข้อมูลไม่ถึง 10 นัดต่อทีม จึงไม่ใช้ค่าปรับ Dixon-Coles (ใช้ Poisson อิสระ)' };
+    cfg = { ...cfg, formWeight: 0, rho: enough ? cfg.rho : 0 };
+  }
   const stats = statsComponent(dh, da, cfg);
   if (!stats && !ahC && !ouC && !x2C)
     throw new InsufficientDataError('ข้อมูลไม่เพียงพอสำหรับการวิเคราะห์: กรุณากรอกสถิติทีม (จำนวนนัด ประตูได้/เสีย) ของทั้งสองทีม และ/หรือราคาตลาดปัจจุบันที่ครบอย่างน้อยหนึ่งตลาด');
@@ -190,6 +205,12 @@ export function analyse(inp: MatchInput, cfg: ModelConfig = DEFAULT_CONFIG, now:
   if (stats) comps.push({ name: 'สถิติทีม', home: stats.home, away: stats.away, weight: cfg.weights.stats });
   if (h2h) comps.push({ name: 'สถิติการพบกัน', home: Math.max(0.15, h2h.weightedGoalsHomeTeam), away: Math.max(0.15, h2h.weightedGoalsAwayTeam), weight: cfg.weights.h2h * (h2h.effectiveN / (h2h.effectiveN + 3)) });
   if (fit) comps.push({ name: 'ราคาตลาด', home: fit.lambdaHome, away: fit.lambdaAway, weight: cfg.weights.market });
+  let hyb: HybridMeta | undefined;
+  if (hybrid) {
+    const b = buildHybrid({ inp, stats, h2h, fit, qualityScore: dataQualityScore(inp, dh, da, h2h, { ah: !!ahC, ou: !!ouC, x2: !!x2C, open: [ahMove.opening, ouMove.opening, x2Move.opening].filter(Boolean).length }), hasX2: !!x2C, homeAdvantage: cfg.homeAdvantage, formWeight: cfg0.formWeight, rho: cfg.rho, maxGoals: cfg.maxGoals, ctx: hybrid, dcNote });
+    comps.length = 0; comps.push(...b.comps); hyb = b.meta;
+    if (!comps.length) throw new InsufficientDataError('ข้อมูลไม่เพียงพอสำหรับโมเดลใด ๆ');
+  }
   const wsum = comps.reduce((a, c) => a + c.weight, 0);
   for (const c of comps) c.weight /= wsum;
   const lh = Math.exp(comps.reduce((a, c) => a + c.weight * Math.log(c.home), 0));
@@ -214,6 +235,7 @@ export function analyse(inp: MatchInput, cfg: ModelConfig = DEFAULT_CONFIG, now:
   if (fit && fit.rmse > 0.05) warnings.push(`ราคาตลาดที่กรอกไม่สอดคล้องกันทั้งหมด (ความคลาดเคลื่อน ${(fit.rmse * 100).toFixed(1)} จุดเปอร์เซ็นต์) กรุณาตรวจสอบราคาและเส้นราคา`);
   if (agreement !== null && agreement < 0.4) warnings.push('สถิติทีมและราคาตลาดให้ค่าประตูคาดหมายต่างกันมาก กรุณาตรวจสอบข้อมูลที่กรอกก่อนนำผลนี้ไปใช้');
 
+  const confCap = hyb ? hyb.confidenceCap : 95;
   const sigma = clamp(0.06 + 0.14 * (1 - quality.score) + 0.3 * Math.min(0.2, disagree), 0.06, 0.28);
 
   // ---- Asian handicap pick
@@ -233,7 +255,7 @@ export function analyse(inp: MatchInput, cfg: ModelConfig = DEFAULT_CONFIG, now:
     const evRange: [number, number] = [Math.min(...evs), Math.max(...evs)];
     const againstDir: 'home' | 'away' = best.s === 'home' ? 'away' : 'home';
     const movementAgainst = ahMove.direction === againstDir && Math.abs(ahMove.lineShiftTowardHome ?? 0) >= 0.25 - 1e-9;
-    const conf = clamp(100 * (0.45 * quality.score + 0.3 * (agreement ?? 0.5) + 0.25 * (1 - Math.min(1, (range[1] - range[0]) / 0.3))) - (movementAgainst ? 5 : 0), 5, 95);
+    const conf = clamp(100 * (0.45 * quality.score + 0.3 * (agreement ?? 0.5) + 0.25 * (1 - Math.min(1, (range[1] - range[0]) / 0.3))) - (movementAgainst ? 5 : 0), 5, confCap);
     const tier = tierFor(best.ev, conf, evRange[0], quality.score, cfg);
     const team = best.s === 'home' ? home : away;
     ah = {
@@ -259,7 +281,7 @@ export function analyse(inp: MatchInput, cfg: ModelConfig = DEFAULT_CONFIG, now:
     const evRange: [number, number] = [Math.min(...evs), Math.max(...evs)];
     const againstDir = best.s === 'over' ? 'under' : 'over';
     const movementAgainst = ouMove.direction === againstDir;
-    const conf = clamp(100 * (0.45 * quality.score + 0.3 * (agreement ?? 0.5) + 0.25 * (1 - Math.min(1, (range[1] - range[0]) / 0.3))) - (movementAgainst ? 5 : 0), 5, 95);
+    const conf = clamp(100 * (0.45 * quality.score + 0.3 * (agreement ?? 0.5) + 0.25 * (1 - Math.min(1, (range[1] - range[0]) / 0.3))) - (movementAgainst ? 5 : 0), 5, confCap);
     const tier = tierFor(best.ev, conf, evRange[0], quality.score, cfg);
     ou = {
       side: best.s, line: ouC.line, odds: best.odds, dist: best.dist, effProb: best.p, probRange: range, ev: best.ev, evRange,
@@ -283,7 +305,7 @@ export function analyse(inp: MatchInput, cfg: ModelConfig = DEFAULT_CONFIG, now:
   }
 
   const analysis: Analysis = {
-    version: 1, generatedAt: now.toISOString(), config: cfg,
+    version: hyb ? 2 : 1, modelVersion: hyb ? hyb.modelVersion : MODEL_VERSION_V1, hybrid: hyb, generatedAt: now.toISOString(), config: cfg,
     teams: stats
       ? { home: dh, away: da, mu: stats.mu, attackHome: stats.attackHome, defenceHome: stats.defenceHome, attackAway: stats.attackAway, defenceAway: stats.defenceAway }
       : { home: dh, away: da, mu: null, attackHome: null, defenceHome: null, attackAway: null, defenceAway: null },
@@ -299,6 +321,12 @@ export function analyse(inp: MatchInput, cfg: ModelConfig = DEFAULT_CONFIG, now:
   if (ah) ah.explanation = explainAH(analysis, inp);
   if (ou) ou.explanation = explainOU(analysis, inp);
   finalise(analysis);
+  if (hyb?.dataClass === 'insufficient') {
+    // The system is allowed (and expected) to reject a match when the evidence is too thin.
+    for (const p of [analysis.ah, analysis.ou]) if (p) p.tier = 'INSUFFICIENT DATA';
+    analysis.final.tier = 'INSUFFICIENT DATA'; analysis.final.stronger = 'none';
+    analysis.final.text = 'ข้อมูลไม่เพียงพอสำหรับการประเมินที่เชื่อถือได้ ระบบจึงไม่ให้คำแนะนำสำหรับแมตช์นี้ กรุณาเพิ่มข้อมูลที่ขาด';
+  }
   return analysis;
 }
 

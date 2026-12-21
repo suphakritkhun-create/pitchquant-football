@@ -3,6 +3,9 @@ import { backtest, MIN_SAMPLE, type Group } from '../engine/backtest';
 import { fmtPct } from '../engine/odds';
 import { entriesOf, monthly, profitSeries, summarize, type Market, type Summary } from '../engine/settlement';
 import { useApp } from '../store';
+import { evaluateWeightSets, walkForward } from '../engine/hybrid/walkforward';
+import { evaluateCalibration } from '../engine/hybrid/calibration';
+import { WEIGHT_PRESETS } from '../engine/hybrid/blend';
 import { BarChart, CalibrationChart, GroupedBars, LineChart } from '../ui/charts';
 import { Callout, ProbBar, SelectField, Stat, TextField, money } from '../ui/kit';
 
@@ -106,6 +109,7 @@ export function Validation() {
           <GroupTable title="ผลงานแบ่งตามราคาสูง/ต่ำ" g={b.byOULine} />
         </div>
       </div>
+      <WalkForwardCard />
       <div className="disclaimer">การประเมินผลอ่านเฉพาะทรรศนะที่บันทึกไว้ ไม่แก้ไขและไม่ป้อนกลับไปยังการสร้างทรรศนะ คะแนนความแม่นยำ: ชนะ 1, ชนะครึ่ง 0.75, แพ้ครึ่ง 0.25, แพ้ 0 ไม่รวมเสมอ ผลงานในอดีตไม่ได้รับประกันผลในอนาคต</div>
     </div>
   );
@@ -118,6 +122,45 @@ function GroupTable({ title, g }: { title: string; g: Group[] }) {
         {g.map((x) => <tr key={x.key}><td>{x.key}</td><td className="n">{x.n}</td><td className="n">{fmtPct(x.accuracy, 0)}</td><td className="n">{fmtPct(x.avgPred, 0)}</td><td className="n">{fmtPct(x.roi, 0)}</td></tr>)}
       </tbody></table></div> : <div className="muted">ยังไม่มีข้อมูลที่ตัดสินผลแล้ว</div>}
       {g.some((x) => x.n < 10) && g.length > 0 && <div className="muted" style={{ fontSize: 12 }}>กลุ่มที่มีผลน้อยกว่า 10 รายการ มีตัวอย่างน้อยเกินกว่าจะสรุปผลได้</div>}
+    </div>
+  );
+}
+
+const f4 = (x: number | null) => (x === null ? '–' : x.toFixed(4));
+
+/** Chronological comparison: original engine vs hybrid vs market baseline, on the user's own settled records. */
+function WalkForwardCard() {
+  const { records } = useApp();
+  const [demo, setDemo] = useState(false);
+  const w = useMemo(() => walkForward(records, { includeDemo: demo }), [records, demo]);
+  const cal = useMemo(() => evaluateCalibration(w.hybridObs), [w]);
+  const weights = useMemo(() => (w.sufficient ? evaluateWeightSets(records, WEIGHT_PRESETS) : []), [w, records]);
+  return (
+    <div className="card pad stack">
+      <div className="h-md">เปรียบเทียบเอนจิน: เดิม vs Hybrid 2.0 vs ราคาตลาด</div>
+      <Callout tone={w.sufficient ? undefined : 'warn'}>{w.note}</Callout>
+      <label className="row" style={{ minHeight: 44 }}><input type="checkbox" checked={demo} onChange={(e) => setDemo(e.target.checked)} /> <span className="muted" style={{ fontSize: 13 }}>รวมข้อมูลตัวอย่าง (สังเคราะห์) {w.demoExcluded > 0 && !demo ? `— ตอนนี้ตัดออก ${w.demoExcluded} รายการ` : ''}</span></label>
+      {demo && <Callout tone="warn">ข้อมูลตัวอย่างเป็นข้อมูลสังเคราะห์ ห้ามใช้อ้างความแม่นยำของโมเดล</Callout>}
+      <div className="tbl-wrap"><table className="tbl">
+        <thead><tr><th>เอนจิน</th><th className="n">ทรรศนะ</th><th className="n">แม่นยำ</th><th className="n">Brier</th><th className="n">Log loss</th><th className="n">ROI</th><th className="n">Drawdown สูงสุด</th><th className="n">1X2 n</th><th className="n">1X2 แม่นยำ</th><th className="n">1X2 Brier</th></tr></thead>
+        <tbody>{w.engines.map((e) => (
+          <tr key={e.key}><td>{e.label}</td><td className="n">{e.settled}</td><td className="n">{e.accuracy === null ? '–' : fmtPct(e.accuracy, 0)}</td><td className="n">{f4(e.brier)}</td><td className="n">{f4(e.logLoss)}</td>
+            <td className="n">{e.key === 'market' || e.roi === null ? '–' : fmtPct(e.roi)}</td><td className="n">{e.key === 'market' ? '–' : e.maxDrawdown.toFixed(2)}</td><td className="n">{e.n1x2}</td><td className="n">{e.acc1x2 === null ? '–' : fmtPct(e.acc1x2, 0)}</td><td className="n">{f4(e.brier1x2)}</td></tr>
+        ))}</tbody>
+      </table></div>
+      <div className="muted" style={{ fontSize: 12 }}>เอนจินเดิมและ Hybrid ถูกรันซ้ำกับข้อมูลที่บันทึกไว้ โดย Hybrid เห็นเฉพาะผลที่เกิดก่อนวันแข่งขันนั้น (ไม่รั่วไหลข้อมูลอนาคต) ไม่มีการแก้ไขทรรศนะที่บันทึกไว้</div>
+      <div className="h-md" style={{ fontSize: 15 }}>การปรับเทียบความน่าจะเป็น (Platt / Isotonic)</div>
+      <div className="muted" style={{ fontSize: 13 }}>{cal.message}</div>
+      {cal.sufficient && cal.raw && (
+        <div className="muted" style={{ fontSize: 13 }}>ชุดทดสอบ {cal.nTest} รายการ · Brier ดิบ {f4(cal.raw.brier)} · Platt {f4(cal.calibrated?.brier ?? null)} · Isotonic {f4(cal.isotonic?.brier ?? null)} (ค่าต่ำกว่าดีกว่า ใช้เป็นข้อมูลประกอบเท่านั้น ไม่ได้นำไปปรับผลโดยอัตโนมัติ)</div>
+      )}
+      {weights.length > 0 && (
+        <div>
+          <div className="h-md" style={{ fontSize: 15 }}>ทดลองชุดน้ำหนัก (แนะนำเท่านั้น ไม่เปลี่ยนค่าอัตโนมัติ)</div>
+          <div className="tbl-wrap"><table className="tbl"><thead><tr><th>ชุดน้ำหนัก</th><th className="n">1X2 Brier</th><th className="n">Brier ทรรศนะ</th></tr></thead>
+            <tbody>{weights.map((x) => <tr key={x.key}><td>{x.label}</td><td className="n">{f4(x.brier1x2)}</td><td className="n">{f4(x.brierPick)}</td></tr>)}</tbody></table></div>
+        </div>
+      )}
     </div>
   );
 }

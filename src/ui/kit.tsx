@@ -290,8 +290,8 @@ export function Callout({ tone, children, icon }: { tone?: 'warn' | 'bad' | 'goo
   return <div className={'callout ' + (tone || '')} role={tone === 'bad' ? 'alert' : undefined}><Icon n={icon || (tone === 'good' ? 'check' : tone ? 'alert' : 'info')} /><div style={{ flex: 1, minWidth: 0 }}>{children}</div></div>;
 }
 
-export const TIER_CLASS: Record<string, string> = { 'STRONG VALUE': 't3', 'MODERATE VALUE': 't2', 'LOW VALUE': 't1', 'NO BET': 't0' };
-export const TIER_GLYPH: Record<string, string> = { 'STRONG VALUE': '▲▲▲', 'MODERATE VALUE': '▲▲', 'LOW VALUE': '▲', 'NO BET': '⊘' };
+export const TIER_CLASS: Record<string, string> = { 'STRONG VALUE': 't3', 'MODERATE VALUE': 't2', 'LOW VALUE': 't1', 'NO BET': 't0', 'INSUFFICIENT DATA': 't0' };
+export const TIER_GLYPH: Record<string, string> = { 'STRONG VALUE': '▲▲▲', 'MODERATE VALUE': '▲▲', 'LOW VALUE': '▲', 'NO BET': '⊘', 'INSUFFICIENT DATA': '?' };
 export const TIER_NOTE: Record<string, string> = TIER_NOTE_TH;
 export const tierText = (tier: string) => (TIER_TH as Record<string, string>)[tier] ?? tier;
 export const TierBadge = ({ tier }: { tier: string }) => <span className={'tier ' + TIER_CLASS[tier]}><span className="g" aria-hidden="true">{TIER_GLYPH[tier]}</span>{tierText(tier)}</span>;

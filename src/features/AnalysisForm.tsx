@@ -12,6 +12,8 @@ import { uid } from '../storage';
 import { exampleInput } from '../storage/demo';
 import { Callout, Compare, Icon, NumField, ProbBar, Section, SelectField, Segmented, Stat, TextField, useUI, type SecStatus } from '../ui/kit';
 import { ResultsPage } from './Results';
+import { resultsFromRecords } from '../engine/hybrid/elo';
+import type { RecentMatch } from '../engine/types';
 
 const cfg = DEFAULT_CONFIG;
 type SecKey = 'A' | 'B' | 'C' | 'D' | 'E' | 'F' | 'G';
@@ -75,7 +77,11 @@ function AnalysisForm() {
     setBusy(true);
     try {
       let a;
-      try { a = analyse(form); }
+      try {
+        // Hybrid model: Elo history = the user's own saved REAL results only (demo data excluded, the record being edited excluded).
+        const history = resultsFromRecords(records.filter((r) => !r.isDemo && r.id !== editingId));
+        a = analyse(form, DEFAULT_CONFIG, new Date(), { history });
+      }
       catch (e) {
         const msg = e instanceof InsufficientDataError ? e.message : `วิเคราะห์ไม่สำเร็จ: ${e instanceof Error ? e.message : e}`;
         setErrors([msg]); toast(msg, 'bad'); top.current?.scrollIntoView({ behavior: 'smooth' }); return;
@@ -151,6 +157,7 @@ function AnalysisForm() {
             <TextField label={TERMS.homeTeam} value={form.info.home} onChange={(v) => up('info', { home: v })} placeholder="เช่น สโมสรเจ้าบ้าน" />
             <TextField label={TERMS.awayTeam} value={form.info.away} onChange={(v) => up('info', { away: v })} placeholder="เช่น สโมสรทีมเยือน" />
             <TextField label="ลีก / รายการแข่งขัน" value={form.info.league} onChange={(v) => up('info', { league: v })} />
+            <SelectField label="ประเภทรายการ (ไม่บังคับ)" value={form.info.competition ?? ''} placeholder="ไม่ระบุ" onChange={(v) => up('info', { competition: v })} options={[{ value: 'league', label: 'ลีก' }, { value: 'cup', label: 'ถ้วย / น็อกเอาต์' }, { value: 'continental', label: 'ทวีป / ระดับนานาชาติ' }, { value: 'friendly', label: 'กระชับมิตร' }]} />
             <Segmented label="สถานะแมตช์" full value={form.info.status} onChange={(v) => up('info', { status: v })} options={[{ value: 'upcoming', label: 'ยังไม่แข่ง' }, { value: 'live', label: 'กำลังแข่ง', tone: 'neg' }, { value: 'finished', label: 'จบแล้ว', tone: 'amb' }]} />
             <TextField label="วันที่แข่งขัน" type="date" value={form.info.date} onChange={(v) => up('info', { date: v })} />
             <TextField label="เวลาแข่งขัน" type="time" value={form.info.time} onChange={(v) => up('info', { time: v })} />
@@ -165,6 +172,11 @@ function AnalysisForm() {
             <TeamPanel title={away} side="away" t={form.awayStats} d={da} onChange={(p) => up('awayStats', p)} />
           </div>
           <Matchup home={home} away={away} dh={dh} da={da} />
+          <Callout>ผลล่าสุด 10 นัด (ไม่บังคับ) ช่วยให้ระบบประเมินฟอร์มด้วยประตูจริง ถ่วงน้ำหนักนัดใหม่ และปรับตามความแข็งแกร่งของคู่แข่ง ช่องที่ไม่กรอกจะไม่ถูกนับเป็นศูนย์</Callout>
+          <div className="grid g2" style={{ alignItems: 'start' }}>
+            <RecentPanel title={home} side="home" list={form.recent?.home ?? []} onChange={(l) => setForm((p) => ({ ...p, recent: { ...(p.recent ?? { home: [], away: [] }), home: l } }))} />
+            <RecentPanel title={away} side="away" list={form.recent?.away ?? []} onChange={(l) => setForm((p) => ({ ...p, recent: { ...(p.recent ?? { home: [], away: [] }), away: l } }))} />
+          </div>
         </Section>
 
         <Section id="sec-C" letter="C" title="สถิติการพบกัน" subtitle="สูงสุด 5 นัดล่าสุด นัดใหม่มีน้ำหนักมากกว่า" status={statuses.C} open={open.C} onToggle={() => toggle('C')}>
@@ -212,8 +224,8 @@ function AnalysisForm() {
         <Section id="sec-G" letter="G" title="ข้อมูลเพิ่มเติมของแมตช์" subtitle="บริบทเพิ่มเติม (ไม่บังคับ) บันทึกไปพร้อมการวิเคราะห์" status={statuses.G} open={open.G} onToggle={() => toggle('G')}>
           <Callout>บันทึกเหล่านี้จะถูกเก็บไว้กับการวิเคราะห์ แต่โมเดล<b>ไม่ได้</b>แปลงเป็นตัวเลข ใช้เพื่อพิจารณาว่าผลเชิงสถิติยังสมเหตุสมผลหรือไม่</Callout>
           <div className="grid g2">
-            {([['injuries', 'ผู้เล่นบาดเจ็บที่สำคัญ'], ['suspensions', 'ผู้เล่นที่โดนแบน'], ['lineups', 'ตัวจริงที่คาดการณ์'], ['motivation', 'แรงจูงใจของทีม'], ['congestion', 'โปรแกรมแข่งที่ถี่'], ['restDays', 'จำนวนวันพัก'], ['weather', 'สภาพอากาศ'], ['tactics', 'ข้อมูลแท็กติก'], ['managerChanges', 'การเปลี่ยนผู้จัดการทีม'], ['other', 'ข้อมูลอื่นที่เกี่ยวข้อง']] as const).map(([k, l]) => (
-              <TextField key={k} label={l} area value={form.extra[k]} onChange={(v) => up('extra', { [k]: v })} />
+            {([['rotation', 'การหมุนเวียนตัวผู้เล่น'], ['unavailable', 'ผู้เล่นที่ไม่พร้อมลงเล่น (รายชื่อ)'], ['injuries', 'ผู้เล่นบาดเจ็บที่สำคัญ'], ['suspensions', 'ผู้เล่นที่โดนแบน'], ['lineups', 'ตัวจริงที่คาดการณ์'], ['motivation', 'แรงจูงใจของทีม'], ['congestion', 'โปรแกรมแข่งที่ถี่'], ['restDays', 'จำนวนวันพัก'], ['weather', 'สภาพอากาศ'], ['tactics', 'ข้อมูลแท็กติก'], ['managerChanges', 'การเปลี่ยนผู้จัดการทีม'], ['other', 'ข้อมูลอื่นที่เกี่ยวข้อง']] as const).map(([k, l]) => (
+              <TextField key={k} label={l} area value={form.extra[k] ?? ''} onChange={(v) => up('extra', { [k]: v })} />
             ))}
           </div>
         </Section>
@@ -292,6 +304,34 @@ function Matchup({ home, away, dh, da }: { home: string; away: string; dh: Deriv
       <Compare label="พลังบุก" l={off(dh)} r={off(da)} fmt={(x) => x.toFixed(0)} />
       <Compare label="พลังรับ" l={def(dh)} r={def(da)} fmt={(x) => x.toFixed(0)} />
       <div className="hint muted" style={{ fontSize: 12 }}>ดัชนีความแข็งแกร่ง: 100 = ค่าเฉลี่ยของสองทีม (พลังรับ: ยิ่งสูงยิ่งเสียประตูน้อย) {both ? '' : 'กรอกจำนวนนัด ประตูได้และประตูเสียของทั้งสองทีมเพื่อคำนวณ'}</div>
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------- Recent form (last 10)
+function RecentPanel({ title, side, list, onChange }: { title: string; side: Side; list: RecentMatch[]; onChange: (l: RecentMatch[]) => void }) {
+  const [openP, setOpenP] = useState(false);
+  const used = list.filter((m) => m.gf !== null && m.ga !== null).length;
+  const set = (i: number, patch: Partial<RecentMatch>) => onChange(list.map((m, j) => (j === i ? { ...m, ...patch } : m)));
+  return (
+    <div className="panel">
+      <button type="button" className="ph" style={{ width: '100%', textAlign: 'left' }} onClick={() => setOpenP((o) => !o)} aria-expanded={openP}>
+        ผลล่าสุดของ {title} <span className={'badge ' + (used ? 'good' : '')}>{used}/10 นัด</span> <span className="muted">{openP ? '▲' : '▼'}</span>
+      </button>
+      {openP && (
+        <div className="stack">
+          <div className="muted" style={{ fontSize: 12 }}>เรียงจากนัดล่าสุดไปเก่าสุด · ความแข็งแกร่งคู่แข่ง 1 = อ่อน, 5 = แข็งมาก (ไม่บังคับ)</div>
+          {list.map((m, i) => (
+            <div key={i} className="grid g3" style={{ alignItems: 'end' }}>
+              <TextField label={`นัดที่ ${i + 1} วันที่`} type="date" value={m.date} onChange={(v) => set(i, { date: v })} />
+              <SelectField label="สนาม" value={m.venue} placeholder="ไม่ระบุ" onChange={(v) => set(i, { venue: v as Side | '' })} options={[{ value: 'home', label: 'เหย้า' }, { value: 'away', label: 'เยือน' }]} />
+              <NumField label="คู่แข่ง 1–5" int value={m.opp} onChange={(v) => set(i, { opp: v })} />
+              <NumField label="ประตูได้" int value={m.gf} onChange={(v) => set(i, { gf: v })} />
+              <NumField label="ประตูเสีย" int value={m.ga} onChange={(v) => set(i, { ga: v })} />
+            </div>
+          ))}
+        </div>
+      )}
     </div>
   );
 }

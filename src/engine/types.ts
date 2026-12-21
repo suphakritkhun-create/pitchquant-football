@@ -10,6 +10,8 @@ export interface MatchInfo {
   home: string;
   away: string;
   league: string;
+  /** League / cup / friendly ... free text, optional. */
+  competition?: string;
   date: string; // YYYY-MM-DD
   time: string; // HH:MM
   status: MatchStatus;
@@ -37,6 +39,18 @@ export interface TeamStats {
   xg: Num;
   xga: Num;
 }
+
+/** One recent match of a team, entered manually (most recent first). Every field is optional. */
+export interface RecentMatch {
+  date: string;
+  /** Venue of the team being described. */
+  venue: Side | '';
+  gf: Num;
+  ga: Num;
+  /** Opponent strength on a manual 1 (weak) – 5 (strong) scale. Never invented: null when unknown. */
+  opp: Num;
+}
+export interface RecentInput { home: RecentMatch[]; away: RecentMatch[] }
 
 export interface H2HMatch {
   date: string;
@@ -76,6 +90,8 @@ export interface ExtraInfo {
   tactics: string;
   managerChanges: string;
   other: string;
+  rotation?: string;
+  unavailable?: string;
 }
 
 export interface MatchInput {
@@ -87,11 +103,13 @@ export interface MatchInput {
   ou: OUInput;
   x2: X2Input;
   extra: ExtraInfo;
+  /** Optional last-10 lists (home team / away team). Older saved records do not have it. */
+  recent?: RecentInput;
 }
 
 export type Outcome5 = 'win' | 'halfWin' | 'push' | 'halfLoss' | 'loss';
 export interface Dist5 { win: number; halfWin: number; push: number; halfLoss: number; loss: number }
 
 export type SettleStatus = 'PENDING' | 'WIN' | 'HALF_WIN' | 'PUSH' | 'HALF_LOSS' | 'LOSS';
-export type Tier = 'STRONG VALUE' | 'MODERATE VALUE' | 'LOW VALUE' | 'NO BET';
+export type Tier = 'STRONG VALUE' | 'MODERATE VALUE' | 'LOW VALUE' | 'NO BET' | 'INSUFFICIENT DATA';
 export type Risk = 'Low' | 'Medium' | 'High';

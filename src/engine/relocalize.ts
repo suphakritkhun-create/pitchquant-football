@@ -10,7 +10,7 @@ import type { PredictionRecord } from './settlement';
 const THAI = /[\u0E00-\u0E7F]/;
 
 export function needsRefresh(a: Analysis | null): boolean {
-  if (!a) return false;
+  if (!a || a.version === 2) return false;
   const sample = a.final?.text || a.ah?.explanation?.[0]?.factor || a.ou?.explanation?.[0]?.factor || '';
   return !!sample && !THAI.test(sample);
 }

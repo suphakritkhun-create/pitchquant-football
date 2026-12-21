@@ -56,12 +56,14 @@ export const TIER_TH: Record<Tier, string> = {
   'MODERATE VALUE': 'คุ้มค่าปานกลาง',
   'LOW VALUE': 'คุ้มค่าน้อย',
   'NO BET': 'ไม่แนะนำให้เล่น',
+  'INSUFFICIENT DATA': 'ข้อมูลไม่เพียงพอ',
 };
 export const TIER_NOTE_TH: Record<Tier, string> = {
   'STRONG VALUE': 'มีส่วนต่างเชิงบวกชัดเจนและความมั่นใจสูง',
   'MODERATE VALUE': 'มีส่วนต่างเชิงบวก แต่ความมั่นใจหรือความทนทานของผลอยู่ระดับปานกลาง',
   'LOW VALUE': 'ส่วนต่างเล็กน้อยหรือไม่แน่นอน',
   'NO BET': 'ไม่มีส่วนต่างที่ราคาปัจจุบัน การไม่เล่นคือคำแนะนำ',
+  'INSUFFICIENT DATA': 'หลักฐานเชิงสถิติไม่พอ ระบบจึงไม่ให้คำแนะนำ',
 };
 
 export const RISK_TH: Record<Risk, string> = { Low: 'ต่ำ', Medium: 'ปานกลาง', High: 'สูง' };

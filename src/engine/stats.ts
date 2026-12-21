@@ -1,3 +1,4 @@
+import { validateRecent } from './hybrid/form';
 import type { FormLetter, H2HInput, H2HMatch, MatchInput, Num, TeamStats } from './types';
 
 export const emptyTeam = (): TeamStats => ({
@@ -198,5 +199,6 @@ export function validateInput(inp: MatchInput): string[] {
   if (!inp.info.away.trim()) e.push('กรุณากรอกชื่อทีมเยือน');
   if (inp.info.home.trim() && inp.info.home.trim().toLowerCase() === inp.info.away.trim().toLowerCase()) e.push('ทีมเจ้าบ้านและทีมเยือนต้องไม่ใช่ทีมเดียวกัน');
   e.push(...validateTeam(inp.homeStats, 'ทีมเจ้าบ้าน'), ...validateTeam(inp.awayStats, 'ทีมเยือน'), ...validateH2H(inp.h2h));
+  if (inp.recent) e.push(...validateRecent(inp.recent.home, 'ทีมเจ้าบ้าน'), ...validateRecent(inp.recent.away, 'ทีมเยือน'));
   return e;
 }

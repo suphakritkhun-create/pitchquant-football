@@ -55,6 +55,8 @@ function merge<T>(base: T, over: unknown): T {
 /** Forward-compatible: fills anything missing in stored/imported input with defaults. */
 export function normalizeInput(x: unknown): MatchInput {
   const m = merge(emptyInput(), x);
+  const rc = emptyInput().recent!;
+  m.recent = { home: [...(m.recent?.home ?? []), ...rc.home].slice(0, 10), away: [...(m.recent?.away ?? []), ...rc.away].slice(0, 10) };
   while (m.h2h.matches.length < 5) m.h2h.matches.push({ date: '', home: 'home', hg: null, ag: null });
   m.h2h.matches = m.h2h.matches.slice(0, 5);
   for (const t of [m.homeStats, m.awayStats]) { while (t.form.length < 5) t.form.push(''); t.form = t.form.slice(0, 5); }
