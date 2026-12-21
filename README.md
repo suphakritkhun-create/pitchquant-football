@@ -43,3 +43,6 @@ The Supabase adapter was written against the documented REST/Auth APIs but **has
 ## Notes
 - PDF export uses the browser print dialog (print stylesheet); CSV/JSON via the export dialog.
 - Dropdown lines follow the specification; O/U also offers quarter lines.
+
+## Hybrid Engine 2.0
+See `docs/AUDIT.md`. Analyses made from the app use the hybrid model (`hybrid-2.0`); the original engine (`pitchquant-1.0`) is retained as the baseline and for old records. Accuracy improvement is NOT claimed until the Validation tab shows >= 30 real settled matches.
