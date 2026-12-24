@@ -46,3 +46,6 @@ The Supabase adapter was written against the documented REST/Auth APIs but **has
 
 ## Hybrid Engine 2.0
 See `docs/AUDIT.md`. Analyses made from the app use the hybrid model (`hybrid-2.0`); the original engine (`pitchquant-1.0`) is retained as the baseline and for old records. Accuracy improvement is NOT claimed until the Validation tab shows >= 30 real settled matches.
+
+## PITCHQUANT 3.0
+Team database (last-10 summaries, backup/restore), market movement signals, first-half totals and a separate Baccarat analytics page. See `docs/AUDIT3.md`.
