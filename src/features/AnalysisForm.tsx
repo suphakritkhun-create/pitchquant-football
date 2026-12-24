@@ -14,6 +14,10 @@ import { Callout, Compare, Icon, NumField, ProbBar, Section, SelectField, Segmen
 import { ResultsPage } from './Results';
 import { resultsFromRecords } from '../engine/hybrid/elo';
 import type { RecentMatch } from '../engine/types';
+import { eloRowsFromDB, matchesOf, teamKey, toRecent } from '../engine/teamdb';
+import { emptyRecent } from '../engine/defaults';
+import { analyseFirstHalf } from '../engine/firstHalf';
+import { summarizeRecent, withDerivedStats, RECENT_MAX, type RecentSummary } from '../engine/recentStats';
 
 const cfg = DEFAULT_CONFIG;
 type SecKey = 'A' | 'B' | 'C' | 'D' | 'E' | 'F' | 'G';
@@ -31,7 +35,7 @@ const filled = (...v: unknown[]) => v.some((x) => x !== null && x !== undefined 
 const allFilled = (...v: unknown[]) => v.every((x) => x !== null && x !== undefined && x !== '');
 
 function AnalysisForm() {
-  const { form, setForm, editingId, records, save, setResultId, setEditingId, resetForm, loadIntoForm, draftSavedAt, setView } = useApp();
+  const { form, setForm, editingId, records, teamdb, save, setResultId, setEditingId, resetForm, loadIntoForm, draftSavedAt, setView } = useApp();
   const { toast, confirm } = useUI();
   const [open, setOpen] = useState<Record<SecKey, boolean>>({ A: true, B: false, C: false, D: false, E: false, F: false, G: false });
   const [errors, setErrors] = useState<string[]>([]);
@@ -39,8 +43,12 @@ function AnalysisForm() {
   const top = useRef<HTMLDivElement>(null);
   const home = form.info.home.trim() || TERMS.homeTeam, away = form.info.away.trim() || TERMS.awayTeam;
 
-  const dh = useMemo(() => deriveTeam(form.homeStats), [form.homeStats]);
-  const da = useMemo(() => deriveTeam(form.awayStats), [form.awayStats]);
+  // Team statistics are DERIVED from the two independent "last 10 matches" lists. This is the only stats the engine sees.
+  const eff = useMemo(() => withDerivedStats(form), [form]);
+  const sumH = useMemo(() => summarizeRecent(form.recent?.home), [form.recent?.home]);
+  const sumA = useMemo(() => summarizeRecent(form.recent?.away), [form.recent?.away]);
+  const dh = useMemo(() => deriveTeam(eff.homeStats), [eff.homeStats]);
+  const da = useMemo(() => deriveTeam(eff.awayStats), [eff.awayStats]);
   const h2h = useMemo(() => summarizeH2H(form.h2h, form.info.date || null, cfg.h2hHalfLifeYears), [form.h2h, form.info.date]);
   const ahM = useMemo(() => analyseAH(form.ah, home, away, cfg.devig), [form.ah, home, away]);
   const ouM = useMemo(() => analyseOU(form.ou, cfg.devig), [form.ou]);
@@ -54,14 +62,14 @@ function AnalysisForm() {
     const st = (s: 'complete' | 'partial' | 'empty'): SecStatus => s;
     return {
       A: i.home.trim() && i.away.trim() && i.date && i.league.trim() ? 'complete' : filled(i.home, i.away, i.league, i.date) ? 'partial' : 'empty',
-      B: hasErr(form.homeStats, 'Home') || hasErr(form.awayStats, 'Away') ? 'error' : teamUsable(dh) && teamUsable(da) ? 'complete' : anyStat(form.homeStats) || anyStat(form.awayStats) ? 'partial' : 'empty',
+      B: hasErr(eff.homeStats, 'Home') || hasErr(eff.awayStats, 'Away') ? 'error' : teamUsable(dh) && teamUsable(da) ? 'complete' : anyStat(eff.homeStats) || anyStat(eff.awayStats) || sumH.entered > 0 || sumA.entered > 0 ? 'partial' : 'empty',
       C: !form.h2h.played ? 'optional' : validateH2H(form.h2h).length ? 'error' : (h2h?.n ?? 0) >= 5 ? 'complete' : (h2h?.n ?? 0) > 0 ? 'partial' : 'empty',
       D: st(mk(form.ah.current, [form.ah.current.line, form.ah.current.favOdds, form.ah.current.dogOdds])) === 'complete' && ahM.current ? 'complete' : filled(form.ah.current.line, form.ah.current.favOdds, form.ah.current.dogOdds, form.ah.opening.line) ? 'partial' : 'empty',
       E: ouM.current ? 'complete' : filled(form.ou.current.line, form.ou.current.over, form.ou.current.under, form.ou.opening.line) ? 'partial' : 'empty',
       F: x2M.current ? 'complete' : filled(form.x2.current.home, form.x2.current.draw, form.x2.current.away) ? 'partial' : 'empty',
       G: Object.values(form.extra).some((v) => v.trim()) ? 'complete' : 'optional',
     };
-  }, [form, dh, da, h2h, ahM, ouM, x2M]);
+  }, [form, eff, sumH, sumA, dh, da, h2h, ahM, ouM, x2M]);
 
   const done = (['A', 'B', 'D', 'E', 'F'] as SecKey[]).filter((k) => statuses[k] === 'complete').length + (statuses.C === 'complete' || statuses.C === 'optional' ? 1 : 0);
   const toggle = (k: SecKey) => setOpen((o) => ({ ...o, [k]: !o[k] }));
@@ -70,8 +78,20 @@ function AnalysisForm() {
   const upMkt = (k: 'ah' | 'ou' | 'x2', which: 'opening' | 'current', patch: object) =>
     setForm((p) => ({ ...p, [k]: { ...p[k], [which]: { ...p[k][which], ...patch } } }) as MatchInput);
 
+  /** Load a team's saved profile (matches strictly BEFORE the fixture date) into the form. Asks before overwriting typed data. */
+  const useDb = async (side: 'home' | 'away') => {
+    const name = side === 'home' ? form.info.home : form.info.away;
+    const ms = matchesOf(teamdb, name, 10, form.info.date || undefined);
+    if (!ms.length) { toast('ไม่มีผลการแข่งขันของทีมนี้ก่อนวันแข่งขันที่ระบุ', 'bad'); return; }
+    const hasData = (form.recent?.[side] ?? []).some((m) => m.gf !== null || m.ga !== null);
+    if (hasData && !(await confirm({ title: 'แทนที่ข้อมูลที่กรอกไว้หรือไม่?', message: `สถิติและผลล่าสุดของ ${name} ที่กรอกไว้แล้วจะถูกแทนที่ด้วยข้อมูลจากฐานข้อมูลทีม (${ms.length} นัด)`, confirmLabel: 'แทนที่' }))) return;
+    const rec = [...toRecent(name, ms), ...emptyRecent()].slice(0, 10);
+    setForm((p) => ({ ...p, recent: { ...(p.recent ?? { home: [], away: [] }), [side]: rec } }));
+    toast(`ใช้ข้อมูล ${name} จากฐานข้อมูลทีม ${ms.length} นัดแล้ว`, 'good');
+  };
+
   const run = async () => {
-    const errs = validateInput(form);
+    const errs = validateInput(eff);
     setErrors(errs);
     if (errs.length) { toast(`มี ${errs.length} ข้อที่ต้องแก้ไขก่อนวิเคราะห์`, 'bad'); top.current?.scrollIntoView({ behavior: 'smooth' }); return; }
     setBusy(true);
@@ -79,8 +99,9 @@ function AnalysisForm() {
       let a;
       try {
         // Hybrid model: Elo history = the user's own saved REAL results only (demo data excluded, the record being edited excluded).
-        const history = resultsFromRecords(records.filter((r) => !r.isDemo && r.id !== editingId));
-        a = analyse(form, DEFAULT_CONFIG, new Date(), { history });
+        const history = [...resultsFromRecords(records.filter((r) => !r.isDemo && r.id !== editingId)), ...eloRowsFromDB(teamdb)];
+        a = analyse(eff, DEFAULT_CONFIG, new Date(), { history });
+        a.fh = analyseFirstHalf({ ftLambdaHome: a.lambda.home, ftLambdaAway: a.lambda.away, homeMs: matchesOf(teamdb, form.info.home, 10, form.info.date || undefined), awayMs: matchesOf(teamdb, form.info.away, 10, form.info.date || undefined), home: form.info.home, away: form.info.away, market: form.fh });
       }
       catch (e) {
         const msg = e instanceof InsufficientDataError ? e.message : `วิเคราะห์ไม่สำเร็จ: ${e instanceof Error ? e.message : e}`;
@@ -101,7 +122,7 @@ function AnalysisForm() {
       for (const m of ['ah', 'ou'] as const) if (bets[m] && existing?.bets[m]) bets[m]!.stake = existing.bets[m]!.stake;
       const rec: PredictionRecord = autoSettle({
         id: existing?.id ?? uid(), createdAt: existing?.createdAt ?? now, updatedAt: now, isDemo: existing?.isDemo ?? false,
-        input: JSON.parse(JSON.stringify(form)), analysis: a, score: existing?.score ?? { home: null, away: null }, bets,
+        input: JSON.parse(JSON.stringify(eff)), analysis: a, score: existing?.score ?? { home: null, away: null }, bets,
       });
       if (await save(rec)) { setEditingId(rec.id); setResultId(rec.id); toast('วิเคราะห์เสร็จแล้วและบันทึกลงประวัติของคุณ', 'good'); window.scrollTo({ top: 0 }); }
     } finally { setBusy(false); }
@@ -167,15 +188,21 @@ function AnalysisForm() {
         </Section>
 
         <Section id="sec-B" letter="B" title="สถิติทีม" subtitle="ตัวเลขทั้งฤดูกาลหรือช่วงล่าสุดของแต่ละทีม" status={statuses.B} open={open.B} onToggle={() => toggle('B')}>
+          {(['home', 'away'] as const).map((sd) => {
+            const nm = sd === 'home' ? form.info.home : form.info.away;
+            if (!nm.trim() || !teamdb.teams[teamKey(nm)]) return null;
+            const n = matchesOf(teamdb, nm, 10, form.info.date || undefined).length;
+            return <Callout key={sd}>พบ <b>{nm}</b> ในฐานข้อมูลทีม ({n} นัดก่อนวันแข่งขัน) <button className="btn sm" onClick={() => void useDb(sd)}>ใช้ข้อมูลจากฐานข้อมูลทีม</button></Callout>;
+          })}
           <div className="grid g2" style={{ alignItems: 'start' }}>
-            <TeamPanel title={home} side="home" t={form.homeStats} d={dh} onChange={(p) => up('homeStats', p)} />
-            <TeamPanel title={away} side="away" t={form.awayStats} d={da} onChange={(p) => up('awayStats', p)} />
+            <TeamPanel title={home} side="home" t={eff.homeStats} d={dh} s={sumH} onChange={(p) => up('homeStats', p)} />
+            <TeamPanel title={away} side="away" t={eff.awayStats} d={da} s={sumA} onChange={(p) => up('awayStats', p)} />
           </div>
           <Matchup home={home} away={away} dh={dh} da={da} />
-          <Callout>ผลล่าสุด 10 นัด (ไม่บังคับ) ช่วยให้ระบบประเมินฟอร์มด้วยประตูจริง ถ่วงน้ำหนักนัดใหม่ และปรับตามความแข็งแกร่งของคู่แข่ง ช่องที่ไม่กรอกจะไม่ถูกนับเป็นศูนย์</Callout>
+          <div className="h-md" style={{ fontSize: 15 }}>ผลการแข่งขันล่าสุด 10 นัด (กรอกที่นี่ สถิติด้านบนจะคำนวณให้อัตโนมัติ)</div>
           <div className="grid g2" style={{ alignItems: 'start' }}>
-            <RecentPanel title={home} side="home" list={form.recent?.home ?? []} onChange={(l) => setForm((p) => ({ ...p, recent: { ...(p.recent ?? { home: [], away: [] }), home: l } }))} />
-            <RecentPanel title={away} side="away" list={form.recent?.away ?? []} onChange={(l) => setForm((p) => ({ ...p, recent: { ...(p.recent ?? { home: [], away: [] }), away: l } }))} />
+            <RecentPanel title={home} side="home" list={form.recent?.home ?? []} s={sumH} onChange={(l) => setForm((p) => ({ ...p, recent: { ...(p.recent ?? { home: [], away: [] }), home: l } }))} />
+            <RecentPanel title={away} side="away" list={form.recent?.away ?? []} s={sumA} onChange={(l) => setForm((p) => ({ ...p, recent: { ...(p.recent ?? { home: [], away: [] }), away: l } }))} />
           </div>
         </Section>
 
@@ -210,6 +237,15 @@ function AnalysisForm() {
             <OUPanel title="ตลาดปัจจุบัน" accent side={form.ou.current} fmt={form.ou.format} onChange={(p) => upMkt('ou', 'current', p)} />
           </div>
           <OUView m={ouM} />
+          <div className="panel">
+            <div className="ph">สูง/ต่ำครึ่งแรก (ไม่บังคับ)</div>
+            <div className="muted" style={{ fontSize: 12.5 }}>ราคาเป็นเดซิมัลเท่านั้น ถ้าไม่กรอก ระบบจะแสดงความน่าจะเป็นครึ่งแรกอย่างเดียว ไม่ให้ทรรศนะ</div>
+            <div className="grid g3">
+              <SelectField label="เส้นประตูครึ่งแรก" value={form.fh?.line === null || form.fh?.line === undefined ? '' : String(form.fh.line)} placeholder="เลือกเส้น" onChange={(v) => up('fh', { line: Number(v) })} options={[0.5, 0.75, 1, 1.25, 1.5, 1.75, 2, 2.25, 2.5, 3].map((x) => ({ value: String(x), label: String(x) }))} />
+              <NumField label="ค่าน้ำสูง (ครึ่งแรก)" value={form.fh?.over ?? null} onChange={(v) => up('fh', { over: v })} />
+              <NumField label="ค่าน้ำต่ำ (ครึ่งแรก)" value={form.fh?.under ?? null} onChange={(v) => up('fh', { under: v })} />
+            </div>
+          </div>
         </Section>
 
         <Section id="sec-F" letter="F" title="ตลาด 1X2" subtitle="ราคาผลการแข่งขัน ราคาเปิดและราคาปัจจุบัน" status={statuses.F} open={open.F} onToggle={() => toggle('F')}>
@@ -246,43 +282,42 @@ function AnalysisForm() {
 }
 
 // ---------------------------------------------------------------- team panel
-function TeamPanel({ title, side, t, d, onChange }: { title: string; side: Side; t: TeamStats; d: DerivedTeam; onChange: (p: Partial<TeamStats>) => void }) {
-  const vl = side === 'home' ? 'ทีมเจ้าบ้าน' : 'ทีมเยือน';
-  const errs = validateTeam(t, vl);
-  const num = (k: keyof TeamStats, label: string, extra: { int?: boolean; hint?: string } = { int: true }) => (
-    <NumField key={k} label={label} int={extra.int} hint={extra.hint} value={t[k] as number | null} onChange={(v) => onChange({ [k]: v } as Partial<TeamStats>)} />
-  );
+function TeamPanel({ title, side, t, d, s, onChange }: { title: string; side: Side; t: TeamStats; d: DerivedTeam; s: RecentSummary; onChange: (p: Partial<TeamStats>) => void }) {
+  const pc = (x: number | null) => (x === null ? '–' : (x * 100).toFixed(0) + '%');
+  const av = (x: number | null) => (x === null ? '–' : x.toFixed(2));
+  const legacy = s.valid === 0 && t.played !== null;
   return (
     <div className="panel">
-      <div className="ph"><span className={'dot' + (side === 'away' ? ' blue' : '')} /> {title} <span className="badge">{side === 'home' ? 'เจ้าบ้าน' : 'เยือน'}</span></div>
-      <div className="grid g3">
-        {num('played', 'จำนวนนัดที่เล่น')}{num('wins', 'ชนะ')}{num('draws', 'เสมอ')}{num('losses', 'แพ้')}
-        {num('gf', 'ประตูได้')}{num('ga', 'ประตูเสีย')}
-        {num('venueW', side === 'home' ? 'ชนะในบ้าน' : 'ชนะนอกบ้าน')}{num('venueD', side === 'home' ? 'เสมอในบ้าน' : 'เสมอนอกบ้าน')}{num('venueL', side === 'home' ? 'แพ้ในบ้าน' : 'แพ้นอกบ้าน')}
-        {num('cleanSheets', 'คลีนชีต')}{num('failedToScore', 'ยิงไม่ได้')}{num('shots', 'ยิงทั้งหมด')}
-        {num('shotsOnTarget', 'ยิงตรงกรอบ')}
-        {num('xg', 'xG ต่อนัด', { int: false, hint: 'ไม่บังคับ' })}{num('xga', 'xGA ต่อนัด', { int: false, hint: 'ไม่บังคับ' })}
-      </div>
-      <div className="field">
-        <label>ฟอร์มล่าสุด · 5 นัดหลังสุด (ล่าสุดก่อน)</label>
-        <div className="formdots">
-          {t.form.map((f, i) => (
-            <button key={i} type="button" className={'fdot ' + f} aria-label={`นัดที่ ${i + 1}: ${f === 'W' ? 'ชนะ' : f === 'D' ? 'เสมอ' : f === 'L' ? 'แพ้' : 'ยังไม่ระบุ'} แตะเพื่อเปลี่ยน`}
-              onClick={() => { const order: FormLetter[] = ['', 'W', 'D', 'L']; const n = [...t.form]; n[i] = order[(order.indexOf(f) + 1) % 4]; onChange({ form: n }); }}>{f === 'W' ? 'ช' : f === 'D' ? 'ส' : f === 'L' ? 'พ' : '·'}</button>
-          ))}
+      <div className="ph"><span className={'dot' + (side === 'away' ? ' blue' : '')} /> {title} <span className="badge">{side === 'home' ? 'เจ้าบ้าน' : 'เยือน'}</span> <span className={'badge ' + (s.valid >= 5 ? 'good' : s.valid ? 'warn' : '')}>{s.valid}/{RECENT_MAX} นัด</span> <span className="badge">คำนวณอัตโนมัติ</span></div>
+      {s.valid === 0 && !legacy && <div className="muted">ยังไม่มีผลการแข่งขัน กรอกผลล่าสุดด้านล่างเพื่อให้ระบบคำนวณสถิติ</div>}
+      {legacy && <Callout>สถิตินี้เป็นข้อมูลเดิมที่บันทึกไว้ก่อนมีระบบคำนวณอัตโนมัติ กรอกผลล่าสุดด้านล่างเพื่อแทนที่ด้วยค่าที่คำนวณจากผลจริง</Callout>}
+      {(s.valid > 0 || legacy) && (
+        <div className="grid g3">
+          <Stat k="แข่งแล้ว" v={t.played ?? '–'} />
+          <Stat k="ชนะ / เสมอ / แพ้" v={`${t.wins ?? '–'} / ${t.draws ?? '–'} / ${t.losses ?? '–'}`} />
+          <Stat k="อัตราชนะ" v={pc(s.valid ? s.winPct : d.winPct)} />
+          <Stat k="ประตูได้ / เสีย" v={`${t.gf ?? '–'} / ${t.ga ?? '–'}`} />
+          <Stat k="เฉลี่ยได้ / เสียต่อนัด" v={`${av(s.valid ? s.avgGf : d.gfPm)} / ${av(s.valid ? s.avgGa : d.gaPm)}`} />
+          <Stat k="คะแนนที่ได้" v={s.valid ? s.points : t.wins !== null && t.draws !== null ? t.wins * 3 + t.draws : '–'} />
+          {s.valid > 0 && <>
+            <Stat k="ในบ้าน ช / ส / พ" v={`${s.home.w} / ${s.home.d} / ${s.home.l}`} d={`${s.home.n} นัด`} />
+            <Stat k="นอกบ้าน ช / ส / พ" v={`${s.away.w} / ${s.away.d} / ${s.away.l}`} d={`${s.away.n} นัด`} />
+            <Stat k="คลีนชีต" v={s.cleanSheets} /><Stat k="ยิงไม่ได้" v={s.failedToScore} />
+            <Stat k="ทั้งสองทีมยิงได้" v={pc(s.bttsPct)} d={`${s.btts} นัด`} />
+            <Stat k="สูง 1.5" v={pc(s.over15Pct)} /><Stat k="สูง 2.5" v={pc(s.over25Pct)} /><Stat k="ต่ำ 2.5" v={pc(s.under25Pct)} />
+          </>}
         </div>
-        <span className="hint">แตะช่องเพื่อสลับ ช (ชนะ) → ส (เสมอ) → พ (แพ้) → ว่าง</span>
-      </div>
-      {errs.length > 0 && <Callout tone="bad"><ul style={{ margin: 0 }}>{errs.map((e) => <li key={e}>{e}</li>)}</ul></Callout>}
-      <div className="grid g2">
-        <Stat k="ชนะ / เสมอ / แพ้" v={<span style={{ fontSize: 15 }}>{fmtPct(d.winPct, 0)} · {fmtPct(d.drawPct, 0)} · {fmtPct(d.lossPct, 0)}</span>} />
-        <Stat k="ผลต่างประตู" v={d.gd === null ? '–' : (d.gd > 0 ? '+' : '') + d.gd} tone={d.gd === null ? undefined : d.gd >= 0 ? 'good' : 'bad'} />
-        <Stat k="เฉลี่ยได้ / เสียต่อนัด" v={`${d.gfPm?.toFixed(2) ?? '–'} / ${d.gaPm?.toFixed(2) ?? '–'}`} />
-        <Stat k="ประตูต่อนัด" v={d.goalsPerMatch?.toFixed(2) ?? '–'} />
-        <Stat k={side === 'home' ? 'ผลงานในบ้าน' : 'ผลงานนอกบ้าน'} v={d.venuePpg === null ? '–' : `${d.venuePpg.toFixed(2)} คะแนน`} d={d.venueWinPct === null ? undefined : `ชนะ ${fmtPct(d.venueWinPct, 0)}`} />
-        <Stat k="คะแนนฟอร์มล่าสุด" v={d.formRating === null ? '–' : `${(d.formRating * 100).toFixed(0)}/100`} d={d.formPoints === null ? undefined : `${d.formPoints} คะแนนจาก ${d.formCount} นัด`} />
-      </div>
-      {d.played !== null && d.winPct !== null && <ProbBar small parts={[{ label: 'ชนะ', p: d.winPct, color: 'var(--good)' }, { label: 'เสมอ', p: d.drawPct ?? 0, color: 'var(--warn)' }, { label: 'แพ้', p: d.lossPct ?? 0, color: 'var(--bad)' }]} />}
+      )}
+      {s.valid > 0 && s.unknownVenue > 0 && <div className="muted" style={{ fontSize: 12 }}>มี {s.unknownVenue} นัดที่ไม่ได้ระบุสนาม จึงนับในภาพรวมแต่ไม่นับในสถิติในบ้าน/นอกบ้าน</div>}
+      {s.valid > 0 && s.valid < RECENT_MAX && <div className="muted" style={{ fontSize: 12 }}>ใช้ {s.valid} นัดที่กรอกครบ ค่าเฉลี่ยและเปอร์เซ็นต์คิดจากนัดเหล่านี้เท่านั้น ข้อมูลน้อยจึงมีความไม่แน่นอนสูง</div>}
+      {s.valid > 0 && d.played !== null && d.winPct !== null && <ProbBar small parts={[{ label: 'ชนะ', p: d.winPct, color: 'var(--good)' }, { label: 'เสมอ', p: d.drawPct ?? 0, color: 'var(--warn)' }, { label: 'แพ้', p: d.lossPct ?? 0, color: 'var(--bad)' }]} />}
+      <details>
+        <summary className="muted" style={{ cursor: 'pointer', minHeight: 36 }}>ข้อมูลเสริมที่คำนวณไม่ได้จากผลการแข่งขัน (ไม่บังคับ)</summary>
+        <div className="grid g3">
+          {(['shots', 'shotsOnTarget'] as const).map((k) => <NumField key={k} label={k === 'shots' ? 'ยิงทั้งหมด' : 'ยิงตรงกรอบ'} int value={t[k] as number | null} onChange={(v) => onChange({ [k]: v } as Partial<TeamStats>)} />)}
+          <NumField label="xG ต่อนัด" value={t.xg} onChange={(v) => onChange({ xg: v })} /><NumField label="xGA ต่อนัด" value={t.xga} onChange={(v) => onChange({ xga: v })} />
+        </div>
+      </details>
     </div>
   );
 }
@@ -309,29 +344,25 @@ function Matchup({ home, away, dh, da }: { home: string; away: string; dh: Deriv
 }
 
 // ---------------------------------------------------------------------- Recent form (last 10)
-function RecentPanel({ title, side, list, onChange }: { title: string; side: Side; list: RecentMatch[]; onChange: (l: RecentMatch[]) => void }) {
-  const [openP, setOpenP] = useState(false);
-  const used = list.filter((m) => m.gf !== null && m.ga !== null).length;
+function RecentPanel({ title, side, list, s, onChange }: { title: string; side: Side; list: RecentMatch[]; s: RecentSummary; onChange: (l: RecentMatch[]) => void }) {
   const set = (i: number, patch: Partial<RecentMatch>) => onChange(list.map((m, j) => (j === i ? { ...m, ...patch } : m)));
+  const blankRow = (): RecentMatch => ({ date: '', opponent: '', venue: '', gf: null, ga: null, opp: null });
   return (
     <div className="panel">
-      <button type="button" className="ph" style={{ width: '100%', textAlign: 'left' }} onClick={() => setOpenP((o) => !o)} aria-expanded={openP}>
-        ผลล่าสุดของ {title} <span className={'badge ' + (used ? 'good' : '')}>{used}/10 นัด</span> <span className="muted">{openP ? '▲' : '▼'}</span>
-      </button>
-      {openP && (
-        <div className="stack">
-          <div className="muted" style={{ fontSize: 12 }}>เรียงจากนัดล่าสุดไปเก่าสุด · ความแข็งแกร่งคู่แข่ง 1 = อ่อน, 5 = แข็งมาก (ไม่บังคับ)</div>
-          {list.map((m, i) => (
-            <div key={i} className="grid g3" style={{ alignItems: 'end' }}>
-              <TextField label={`นัดที่ ${i + 1} วันที่`} type="date" value={m.date} onChange={(v) => set(i, { date: v })} />
-              <SelectField label="สนาม" value={m.venue} placeholder="ไม่ระบุ" onChange={(v) => set(i, { venue: v as Side | '' })} options={[{ value: 'home', label: 'เหย้า' }, { value: 'away', label: 'เยือน' }]} />
-              <NumField label="คู่แข่ง 1–5" int value={m.opp} onChange={(v) => set(i, { opp: v })} />
-              <NumField label="ประตูได้" int value={m.gf} onChange={(v) => set(i, { gf: v })} />
-              <NumField label="ประตูเสีย" int value={m.ga} onChange={(v) => set(i, { ga: v })} />
-            </div>
-          ))}
-        </div>
-      )}
+      <div className="ph"><span className={'dot' + (side === 'away' ? ' blue' : '')} /> {title} <span className={'badge ' + (s.valid >= 5 ? 'good' : s.valid ? 'warn' : '')}>กรอกครบ {s.valid}/{RECENT_MAX} นัด</span></div>
+      {s.entered > s.valid && <div className="muted" style={{ fontSize: 12 }}>มี {s.entered - s.valid} แถวที่กรอกไม่ครบ (ต้องมีประตูได้และเสียทั้งคู่) จึงยังไม่ถูกนับ</div>}
+      <div className="stack">
+        {list.slice(0, RECENT_MAX).map((m, i) => (
+          <div key={i} className="grid g3" style={{ alignItems: 'end', paddingBottom: 8, borderBottom: '1px solid var(--line)' }}>
+            <TextField label={`นัดที่ ${i + 1} วันที่`} type="date" value={m.date} onChange={(v) => set(i, { date: v })} />
+            <SelectField label="สนาม" value={m.venue} placeholder="ไม่ระบุ" onChange={(v) => set(i, { venue: v as Side | '' })} options={[{ value: 'home', label: 'เหย้า' }, { value: 'away', label: 'เยือน' }]} />
+            <TextField label="คู่แข่ง" value={m.opponent ?? ''} onChange={(v) => set(i, { opponent: v })} />
+            <NumField label="ประตูได้" int value={m.gf} onChange={(v) => set(i, { gf: v })} />
+            <NumField label="ประตูเสีย" int value={m.ga} onChange={(v) => set(i, { ga: v })} />
+            <button type="button" className="btn sm" onClick={() => set(i, blankRow())} aria-label={`ล้างนัดที่ ${i + 1}`}><Icon n="trash" s /> ล้าง</button>
+          </div>
+        ))}
+      </div>
     </div>
   );
 }

@@ -14,6 +14,8 @@ export interface PredictionRecord {
   /** null = incomplete draft saved without running the engine */
   analysis: Analysis | null;
   score: { home: number | null; away: number | null };
+  /** Optional half-time score, used only to settle the first-half pick. */
+  ht?: { home: number | null; away: number | null };
   bets: { ah: Bet | null; ou: Bet | null };
 }
 

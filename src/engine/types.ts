@@ -43,6 +43,8 @@ export interface TeamStats {
 /** One recent match of a team, entered manually (most recent first). Every field is optional. */
 export interface RecentMatch {
   date: string;
+  /** Opponent name (free text, optional). */
+  opponent?: string;
   /** Venue of the team being described. */
   venue: Side | '';
   gf: Num;
@@ -105,6 +107,8 @@ export interface MatchInput {
   extra: ExtraInfo;
   /** Optional last-10 lists (home team / away team). Older saved records do not have it. */
   recent?: RecentInput;
+  /** Optional first-half Over/Under market (decimal odds). */
+  fh?: { line: Num; over: Num; under: Num };
 }
 
 export type Outcome5 = 'win' | 'halfWin' | 'push' | 'halfLoss' | 'loss';

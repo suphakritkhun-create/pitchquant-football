@@ -1,7 +1,7 @@
 import { emptyH2H, emptyTeam } from './stats';
 import type { MatchInput, RecentMatch } from './types';
 
-export const emptyRecent = (): RecentMatch[] => Array.from({ length: 10 }, () => ({ date: '', venue: '' as const, gf: null, ga: null, opp: null }));
+export const emptyRecent = (): RecentMatch[] => Array.from({ length: 10 }, () => ({ date: '', opponent: '', venue: '' as const, gf: null, ga: null, opp: null }));
 
 export const emptyInput = (): MatchInput => ({
   info: { home: '', away: '', league: '', competition: '', date: '', time: '', status: 'upcoming', notes: '' },
@@ -17,4 +17,5 @@ export const emptyInput = (): MatchInput => ({
   x2: { format: 'decimal', opening: { home: null, draw: null, away: null }, current: { home: null, draw: null, away: null } },
   extra: { injuries: '', suspensions: '', lineups: '', motivation: '', congestion: '', restDays: '', weather: '', tactics: '', managerChanges: '', other: '', rotation: '', unavailable: '' },
   recent: { home: emptyRecent(), away: emptyRecent() },
+  fh: { line: null, over: null, under: null },
 });

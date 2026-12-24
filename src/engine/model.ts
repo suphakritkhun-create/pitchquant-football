@@ -21,6 +21,8 @@ import {
 import {
   ahDistribution, effectiveProb, expectedValue, fairOdds, isQuarterLine, isWholeLine, ouDistribution,
 } from './markets';
+import { estimateHomeAdvantage } from './hybrid/homeadv';
+import { fillOpponentStrength } from './hybrid/oppstrength';
 import { bttsProb, outcome1x2, scoreMatrix, topScores, totalDistribution } from './poisson';
 import { deriveTeam, summarizeH2H, teamUsable, validateInput, type DerivedTeam, type H2HSummary } from './stats';
 import type { Dist5, MatchInput, Risk, Side, Tier } from './types';
@@ -62,6 +64,8 @@ export interface DataQuality {
 
 export interface Analysis {
   version: 1 | 2;
+  /** First-half analysis (separate from full-time), attached by the app after analyse(). */
+  fh?: import('./firstHalf').FhAnalysis | null;
   /** 'pitchquant-1.0' (original engine, also when absent) or 'hybrid-2.0'. Stored with every prediction. */
   modelVersion?: string;
   /** Present only for hybrid predictions: component reports, effective weights, data class. */
@@ -183,11 +187,20 @@ export function analyse(inp: MatchInput, cfg0: ModelConfig = DEFAULT_CONFIG, now
   const ahC = ahMove.current, ouC = ouMove.current, x2C = x2Move.current;
 
   // Hybrid mode: form is a separate component (no double counting) and Dixon-Coles is used only with enough matches.
+  let haInfo: ReturnType<typeof estimateHomeAdvantage> | undefined;
+  let oppInfo: { home: ReturnType<typeof fillOpponentStrength>; away: ReturnType<typeof fillOpponentStrength> } | undefined;
+  let inpH = inp;
   let dcNote = { applied: cfg.rho !== 0, reason: 'ใช้ค่าปรับ Dixon-Coles ตามค่าตั้งต้น' };
   if (hybrid) {
     const enough = (dh.played ?? 0) >= 10 && (da.played ?? 0) >= 10;
     dcNote = enough ? { applied: cfg.rho !== 0, reason: 'ทั้งสองทีมมีข้อมูลตั้งแต่ 10 นัด จึงใช้ค่าปรับ Dixon-Coles' } : { applied: false, reason: 'ข้อมูลไม่ถึง 10 นัดต่อทีม จึงไม่ใช้ค่าปรับ Dixon-Coles (ใช้ Poisson อิสระ)' };
     cfg = { ...cfg, formWeight: 0, rho: enough ? cfg.rho : 0 };
+    // Data-driven upgrades (only from the user's own results, shrunk toward defaults):
+    haInfo = estimateHomeAdvantage(hybrid.history, inp.info.date || '', cfg.homeAdvantage);
+    cfg = { ...cfg, homeAdvantage: haInfo.value };
+    const fh = fillOpponentStrength(inp.recent?.home, hybrid.history, inp.info.date || ''), fa = fillOpponentStrength(inp.recent?.away, hybrid.history, inp.info.date || '');
+    oppInfo = { home: fh, away: fa };
+    if (inp.recent && (fh.filled || fa.filled)) inpH = { ...inp, recent: { home: fh.recent, away: fa.recent } };
   }
   const stats = statsComponent(dh, da, cfg);
   if (!stats && !ahC && !ouC && !x2C)
@@ -207,8 +220,9 @@ export function analyse(inp: MatchInput, cfg0: ModelConfig = DEFAULT_CONFIG, now
   if (fit) comps.push({ name: 'ราคาตลาด', home: fit.lambdaHome, away: fit.lambdaAway, weight: cfg.weights.market });
   let hyb: HybridMeta | undefined;
   if (hybrid) {
-    const b = buildHybrid({ inp, stats, h2h, fit, qualityScore: dataQualityScore(inp, dh, da, h2h, { ah: !!ahC, ou: !!ouC, x2: !!x2C, open: [ahMove.opening, ouMove.opening, x2Move.opening].filter(Boolean).length }), hasX2: !!x2C, homeAdvantage: cfg.homeAdvantage, formWeight: cfg0.formWeight, rho: cfg.rho, maxGoals: cfg.maxGoals, ctx: hybrid, dcNote });
+    const b = buildHybrid({ inp: inpH, stats, h2h, fit, qualityScore: dataQualityScore(inp, dh, da, h2h, { ah: !!ahC, ou: !!ouC, x2: !!x2C, open: [ahMove.opening, ouMove.opening, x2Move.opening].filter(Boolean).length }), hasX2: !!x2C, homeAdvantage: cfg.homeAdvantage, formWeight: cfg0.formWeight, rho: cfg.rho, maxGoals: cfg.maxGoals, ctx: hybrid, dcNote });
     comps.length = 0; comps.push(...b.comps); hyb = b.meta;
+    hyb.homeAdvantage = haInfo; if (oppInfo) hyb.oppStrength = { home: { filled: oppInfo.home.filled, manual: oppInfo.home.manual, unknown: oppInfo.home.unknown }, away: { filled: oppInfo.away.filled, manual: oppInfo.away.manual, unknown: oppInfo.away.unknown } };
     if (!comps.length) throw new InsufficientDataError('ข้อมูลไม่เพียงพอสำหรับโมเดลใด ๆ');
   }
   const wsum = comps.reduce((a, c) => a + c.weight, 0);

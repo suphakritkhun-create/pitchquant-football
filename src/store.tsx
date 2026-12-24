@@ -3,15 +3,18 @@ import { refreshText } from './engine/relocalize';
 import { emptyInput } from './engine/defaults';
 import { autoSettle, type PredictionRecord } from './engine/settlement';
 import type { MatchInput } from './engine/types';
-import { draftStore, uid, type Repo } from './storage';
+import { draftStore, loadTeamDB, saveTeamDB, uid, type Repo } from './storage';
+import type { TeamDB } from './engine/teamdb';
 import { buildDemoRecords } from './storage/demo';
 import { useUI } from './ui/kit';
 
-export type View = 'analysis' | 'summary';
+export type View = 'analysis' | 'summary' | 'teams' | 'baccarat';
 export type SummaryTab = 'history' | 'performance' | 'validation';
 
 interface Store {
   records: PredictionRecord[];
+  teamdb: TeamDB;
+  setTeamDB: (db: TeamDB) => void;
   loading: boolean;
   loadError: string | null;
   repoMode: Repo['mode'];
@@ -67,6 +70,8 @@ export function AppProvider({ repo, userId, userLabel, onSignOut, children }: { 
   const { toast, confirm } = useUI();
   const drafts = useMemo(() => draftStore(userId), [userId]);
   const [records, setRecords] = useState<PredictionRecord[]>([]);
+  const [teamdb, setTeamDBState] = useState<TeamDB>(() => loadTeamDB(userId));
+  const setTeamDB = useCallback((db: TeamDB) => { setTeamDBState(db); saveTeamDB(db, userId); }, [userId]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [form, setFormState] = useState<MatchInput>(() => { const d = drafts.load(); return d ? normalizeInput(d.input) : emptyInput(); });
@@ -157,7 +162,7 @@ export function AppProvider({ repo, userId, userLabel, onSignOut, children }: { 
   }, [repo, records, reload]);
 
   const value: Store = {
-    records, loading, loadError, repoMode: repo.mode, userLabel, reload, save, remove, patch,
+    records, teamdb, setTeamDB, loading, loadError, repoMode: repo.mode, userLabel, reload, save, remove, patch,
     form, setForm, editingId, setEditingId, draftSavedAt, loadIntoForm, resetForm,
     resultId, setResultId, view, setView, tab, setTab, detailId, setDetailId, detailFocus, openDetail, addDemo, clearDemo, importRecords, signOut: onSignOut,
   };

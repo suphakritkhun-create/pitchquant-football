@@ -40,6 +40,6 @@ export const DEFAULT_CONFIG: ModelConfig = {
   maxGoals: 12,
   devig: 'proportional',
   marketFit: { ah: 1, ou: 1, x2: 0.5 },
-  tiers: { strongEv: 0.08, strongConf: 60, moderateEv: 0.04, moderateConf: 45, lowEv: 0.015 },
+  tiers: { strongEv: 0.09, strongConf: 60, moderateEv: 0.05, moderateConf: 45, lowEv: 0.03 },
   suspiciousEv: 0.3,
 };

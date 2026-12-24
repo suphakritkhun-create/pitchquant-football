@@ -148,3 +148,14 @@ export function supabaseRepo(): Repo {
     },
   };
 }
+
+// ------------------------------------------------------------- team database
+import { emptyDB, TEAMDB_SCHEMA, type TeamDB } from '../engine/teamdb';
+export function loadTeamDB(userId = 'local'): TeamDB {
+  try {
+    const v = JSON.parse(kv.get(`${NS}:${userId}:teamdb`) || 'null');
+    if (v && typeof v.schema === 'number' && Array.isArray(v.matches) && v.teams) return v as TeamDB;
+  } catch { /* fall through */ }
+  return emptyDB();
+}
+export function saveTeamDB(db: TeamDB, userId = 'local') { kv.set(`${NS}:${userId}:teamdb`, JSON.stringify({ ...db, schema: TEAMDB_SCHEMA })); }

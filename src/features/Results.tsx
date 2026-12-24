@@ -5,6 +5,11 @@ import type { PredictionRecord } from '../engine/settlement';
 import { useApp } from '../store';
 import { Callout, Icon, ProbBar, Ring, Stat, TierBadge, TIER_CLASS, TIER_NOTE, sgn } from '../ui/kit';
 import { GoalDist } from '../ui/charts';
+import { buildMovementReport } from '../engine/movement';
+import { extraMarkets } from '../engine/extras';
+import { scoreMatrix } from '../engine/poisson';
+import { fhOutcome } from '../engine/firstHalf';
+import { NumField } from '../ui/kit';
 import { CONF_LABEL_TH, fmtDateTh, RELIABILITY_TH, RISK_TH, TIER_TH } from '../i18n/th';
 
 const relTh = (s: string) => (RELIABILITY_TH as Record<string, string>)[s] ?? s;
@@ -90,6 +95,9 @@ export function ResultsBody({ record, only }: { record: PredictionRecord; only?:
         </div>
         {f.warnings.map((w) => <Callout key={w} tone="warn">{w}</Callout>)}
         {a.hybrid && <HybridPanel a={a} />}
+        <MovementPanel a={a} home={i.home} away={i.away} />
+        {a.fh && <FirstHalfCard a={a} record={record} />}
+        <ExtraMarkets a={a} home={i.home} away={i.away} />
         <div className="grid g4">
           <Stat k="ประตูที่คาดหมาย" v={`${a.lambda.home.toFixed(2)} – ${a.lambda.away.toFixed(2)}`} d={`รวม ${a.lambda.total.toFixed(2)}`} />
           <Stat k="1X2 ตามโมเดล" v={<span style={{ fontSize: 15 }}>{fmtPct(a.model1x2.home, 0)} · {fmtPct(a.model1x2.draw, 0)} · {fmtPct(a.model1x2.away, 0)}</span>} />
@@ -154,6 +162,27 @@ const CLASS_TH: Record<string, string> = { high: 'คุณภาพข้อม
 const CLASS_TONE: Record<string, string> = { high: 'good', medium: 'warn', low: 'warn', insufficient: 'bad' };
 
 /** Hybrid model transparency: data quality (separate from confidence), per-model weights, and missing inputs. */
+function ExtraMarkets({ a, home, away }: { a: Analysis; home: string; away: string }) {
+  const x = extraMarkets(scoreMatrix(a.lambda.home, a.lambda.away, a.config.rho, a.config.maxGoals));
+  const p = (v: number) => (v * 100).toFixed(0) + '%';
+  return (
+    <div className="panel" data-testid="extra-markets">
+      <div className="ph">ตลาดเพิ่มเติมจากโมเดล</div>
+      <div className="muted" style={{ fontSize: 12.5 }}>คำนวณจากตารางสกอร์ชุดเดียวกัน จึงสอดคล้องกับผล 1X2 และสูง/ต่ำ เป็นความน่าจะเป็นของโมเดล ไม่ใช่ราคาตลาดและไม่ได้ยืนยันความแม่นยำ</div>
+      <div className="grid g4">
+        <Stat k="ไม่แพ้ (1X)" v={p(x.dc.homeDraw)} d={home} />
+        <Stat k="ไม่แพ้ (X2)" v={p(x.dc.drawAway)} d={away} />
+        <Stat k="ไม่เสมอ (12)" v={p(x.dc.homeAway)} />
+        <Stat k="เสมอคืนทุน" v={`${p(x.dnb.home)} · ${p(x.dnb.away)}`} d="เจ้าบ้าน · เยือน" />
+        <Stat k="ไม่เสียประตู" v={`${p(x.cleanSheet.home)} · ${p(x.cleanSheet.away)}`} d="เจ้าบ้าน · เยือน" />
+        <Stat k="ทีมยิง 2+ ประตู" v={`${p(x.teamOver15.home)} · ${p(x.teamOver15.away)}`} d="เจ้าบ้าน · เยือน" />
+        <Stat k="รวมสูง 1.5 / 2.5 / 3.5" v={<span style={{ fontSize: 15 }}>{p(x.over[1.5])} · {p(x.over[2.5])} · {p(x.over[3.5])}</span>} />
+        <Stat k="ชนะ 3+ ประตู" v={`${p(x.winBy.home3plus)} · ${p(x.winBy.away3plus)}`} d="เจ้าบ้าน · เยือน" />
+      </div>
+    </div>
+  );
+}
+
 function HybridPanel({ a }: { a: Analysis }) {
   const h = a.hybrid!;
   const [open, setOpen] = useState(false);
@@ -189,11 +218,81 @@ function HybridPanel({ a }: { a: Analysis }) {
           </div>
           {h.elo?.eligible && <div className="muted" style={{ fontSize: 12.5 }}>เรทติ้ง Elo: เจ้าบ้าน {h.elo.homeRating!.toFixed(0)} ({h.elo.homeGames} นัด) · เยือน {h.elo.awayRating!.toFixed(0)} ({h.elo.awayGames} นัด) · {h.eloInitialNote}</div>}
           {h.marketGap1x2 !== null && <div className="muted" style={{ fontSize: 12.5 }}>ส่วนต่างระหว่างโมเดลกับตลาด (1X2 รวมสัมบูรณ์): {(h.marketGap1x2 * 100).toFixed(1)} จุดเปอร์เซ็นต์</div>}
+          {h.homeAdvantage && <div className="muted" style={{ fontSize: 12.5 }}>ความได้เปรียบเจ้าบ้าน ×{h.homeAdvantage.value.toFixed(2)} · {h.homeAdvantage.note}</div>}
+          {h.oppStrength && <div className="muted" style={{ fontSize: 12.5 }}>ความแข็งแกร่งคู่แข่งใน 10 นัดหลังสุด: เติมจาก Elo เจ้าบ้าน {h.oppStrength.home.filled} / เยือน {h.oppStrength.away.filled} นัด · ผู้ใช้กรอกเอง {h.oppStrength.home.manual + h.oppStrength.away.manual} · ไม่ทราบ {h.oppStrength.home.unknown + h.oppStrength.away.unknown} (ค่าที่เติมมาจากผลที่บันทึกไว้ ไม่ใช่การเดา)</div>}
           <div className="muted" style={{ fontSize: 12.5 }}>Dixon-Coles: {h.dixonColes.applied ? 'ใช้' : 'ไม่ใช้'} · {h.dixonColes.reason}</div>
           {h.missing.length > 0 && (
             <div>
               <div className="lbl" style={{ marginBottom: 6 }}>ข้อมูลที่ขาด และผลกระทบ</div>
               <ul className="muted" style={{ margin: 0, paddingLeft: 18, fontSize: 13 }}>{h.missing.map((m) => <li key={m.label}><b>{m.label}</b> — {m.impact}</li>)}</ul>
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+const STR_TH: Record<string, string> = { none: 'ไม่มีนัยสำคัญ', small: 'เล็กน้อย', moderate: 'ปานกลาง', large: 'มาก' };
+const STR_TONE: Record<string, string> = { none: '', small: 'warn', moderate: 'warn', large: 'bad' };
+
+/** Odds-movement interpretation with the exact input values behind every statement. */
+function MovementPanel({ a, home, away }: { a: Analysis; home: string; away: string }) {
+  const [open, setOpen] = useState(false);
+  const rep = buildMovementReport(a.ahMove ?? null, a.ouMove ?? null, a.x2Move ?? null, {
+    home, away, model1x2: a.model1x2,
+    ahPick: a.ah ? { team: a.ah.team, modelProb: a.ah.effProb, marketProb: a.ah.marketProb } : null,
+    ouPick: a.ou ? { side: a.ou.side, modelProb: a.ou.effProb, marketProb: a.ou.marketProb } : null,
+  });
+  if (!rep.hasData) return null;
+  return (
+    <div className="panel">
+      <button type="button" className="ph" style={{ width: '100%', textAlign: 'left' }} onClick={() => setOpen((o) => !o)} aria-expanded={open}>
+        การเคลื่อนไหวของราคา <span className="badge">{rep.signals.length} สัญญาณ</span> <span className="muted">{open ? '▲' : '▼'}</span>
+      </button>
+      {open && (
+        <div className="stack">
+          {rep.signals.map((s) => (
+            <div key={s.key} className="stack" style={{ gap: 4 }}>
+              <div><b>{s.label}</b> {s.strength !== 'none' && <span className={'badge ' + STR_TONE[s.strength]}>ระดับ{STR_TH[s.strength]}</span>}</div>
+              <ul className="muted" style={{ margin: 0, paddingLeft: 18, fontSize: 12.5 }}>{s.evidence.map((e) => <li key={e}>{e}</li>)}</ul>
+            </div>
+          ))}
+          <div className="muted" style={{ fontSize: 12 }}>{rep.caveat}</div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+const FH_SRC_TH: Record<string, string> = { data: 'จากสถิติครึ่งแรกจริง', blend: 'ผสมสถิติจริงกับค่าประมาณ', prior: 'ค่าประมาณเท่านั้น (ไม่ใช่ข้อมูลจริง)' };
+
+/** First-half totals, clearly separated from full-time predictions. */
+function FirstHalfCard({ a, record }: { a: Analysis; record: PredictionRecord }) {
+  const fh = a.fh!;
+  const { patch } = useApp();
+  const [open, setOpen] = useState(false);
+  const pc = (x: number) => (x * 100).toFixed(0) + '%';
+  const ht = record.ht ?? { home: null, away: null };
+  const out = fh.pick && fh.pick.tier !== 'INSUFFICIENT DATA' ? fhOutcome(fh.pick.side, fh.pick.line, ht) : null;
+  return (
+    <div className="panel">
+      <button type="button" className="ph" style={{ width: '100%', textAlign: 'left' }} onClick={() => setOpen((o) => !o)} aria-expanded={open}>
+        ครึ่งแรก (แยกจากเต็มเวลา) <span className={'badge ' + (fh.insufficient ? 'bad' : fh.source === 'blend' ? 'warn' : 'good')}>{FH_SRC_TH[fh.source]}</span>
+        {fh.pick && <span className="badge">{TIER_TH[fh.pick.tier] ?? fh.pick.tier}</span>} <span className="muted">{open ? '▲' : '▼'}</span>
+      </button>
+      <div className="muted" style={{ fontSize: 12.5 }}>ประตูครึ่งแรกที่คาด: เจ้าบ้าน {fh.lambdaHome.toFixed(2)} · เยือน {fh.lambdaAway.toFixed(2)} · รวม {fh.total.toFixed(2)}</div>
+      {open && (
+        <div className="stack">
+          <Callout tone={fh.insufficient ? 'warn' : undefined}>{fh.sourceNote}</Callout>
+          {fh.pick && <div>ตัวเลือกที่ได้ค่าคาดหวังสูงสุด: <b>{fh.pick.side === 'over' ? 'สูง' : 'ต่ำ'} {fh.pick.line}</b> @ {fh.pick.odds.toFixed(2)} · โอกาสที่ประเมิน {pc(fh.pick.prob)} · EV {(fh.pick.ev * 100).toFixed(1)}% {fh.insufficient && <span className="muted">(ข้อมูลไม่เพียงพอ จึงไม่แนะนำ)</span>}</div>}
+          <div className="tbl-wrap"><table className="tbl"><thead><tr><th>เส้น</th><th className="n">สูง</th><th className="n">ต่ำ</th><th className="n">เสมอ (คืนทุน)</th><th className="n">ราคายุติธรรม สูง</th></tr></thead>
+            <tbody>{fh.lines.map((l) => <tr key={l.line}><td>{l.line}</td><td className="n">{pc(l.pOver)}</td><td className="n">{pc(l.pUnder)}</td><td className="n">{l.pPush > 0 ? pc(l.pPush) : '–'}</td><td className="n">{l.fairOver ? l.fairOver.toFixed(2) : '–'}</td></tr>)}</tbody></table></div>
+          {fh.pick && fh.pick.tier !== 'INSUFFICIENT DATA' && (
+            <div className="grid g3" style={{ alignItems: 'end' }}>
+              <NumField label="สกอร์ครึ่งแรก เจ้าบ้าน" int value={ht.home} onChange={(v) => void patch(record.id, (r) => ({ ...r, ht: { home: v, away: r.ht?.away ?? null } }))} />
+              <NumField label="สกอร์ครึ่งแรก ทีมเยือน" int value={ht.away} onChange={(v) => void patch(record.id, (r) => ({ ...r, ht: { home: r.ht?.home ?? null, away: v } }))} />
+              <div className="muted">{out ? `ผลครึ่งแรก: ${out === 'win' ? 'ชนะเต็ม' : out === 'halfWin' ? 'ชนะครึ่ง' : out === 'push' ? 'เสมอ (คืนทุน)' : out === 'halfLoss' ? 'แพ้ครึ่ง' : 'แพ้เต็ม'}` : 'กรอกสกอร์ครึ่งแรกเพื่อตัดสินผล'}</div>
             </div>
           )}
         </div>

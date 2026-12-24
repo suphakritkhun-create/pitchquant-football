@@ -66,6 +66,9 @@ export interface HybridMeta {
   dixonColes: { applied: boolean; reason: string };
   /** Sum of |model − market| over 1X2 (0 = identical). null when no 1X2 market. */
   marketGap1x2: number | null;
+  /** Opponent strengths taken automatically from Elo (when not typed in) and the home advantage actually used. */
+  oppStrength?: { home: { filled: number; manual: number; unknown: number }; away: { filled: number; manual: number; unknown: number } };
+  homeAdvantage?: { value: number; source: 'data' | 'default'; n: number; raw: number | null; note: string };
 }
 
 export const classifyData = (completeness: number, eligible: number): DataClass => {

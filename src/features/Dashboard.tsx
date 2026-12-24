@@ -4,6 +4,7 @@ import { fmtPct } from '../engine/odds';
 import { entriesOf, monthly, profitSeries, summarize, type Market, type Summary } from '../engine/settlement';
 import { useApp } from '../store';
 import { evaluateWeightSets, walkForward } from '../engine/hybrid/walkforward';
+import { fhPerformance } from '../engine/firstHalf';
 import { evaluateCalibration } from '../engine/hybrid/calibration';
 import { WEIGHT_PRESETS } from '../engine/hybrid/blend';
 import { BarChart, CalibrationChart, GroupedBars, LineChart } from '../ui/charts';
@@ -110,6 +111,7 @@ export function Validation() {
         </div>
       </div>
       <WalkForwardCard />
+      <FhPerfCard />
       <div className="disclaimer">การประเมินผลอ่านเฉพาะทรรศนะที่บันทึกไว้ ไม่แก้ไขและไม่ป้อนกลับไปยังการสร้างทรรศนะ คะแนนความแม่นยำ: ชนะ 1, ชนะครึ่ง 0.75, แพ้ครึ่ง 0.25, แพ้ 0 ไม่รวมเสมอ ผลงานในอดีตไม่ได้รับประกันผลในอนาคต</div>
     </div>
   );
@@ -161,6 +163,22 @@ function WalkForwardCard() {
             <tbody>{weights.map((x) => <tr key={x.key}><td>{x.label}</td><td className="n">{f4(x.brier1x2)}</td><td className="n">{f4(x.brierPick)}</td></tr>)}</tbody></table></div>
         </div>
       )}
+    </div>
+  );
+}
+
+function FhPerfCard() {
+  const { records } = useApp();
+  const p = useMemo(() => fhPerformance(records), [records]);
+  return (
+    <div className="card pad stack">
+      <div className="h-md">ผลงานสูง/ต่ำครึ่งแรก (แยกจากเต็มเวลา)</div>
+      <div className="grid g4">
+        <Stat k="ทรรศนะครึ่งแรก" v={p.picks} /><Stat k="ตัดสินผลแล้ว" v={p.settled} />
+        <Stat k="ความแม่นยำ (ผลจริง)" v={p.accuracy === null ? '–' : fmtPct(p.accuracy, 0)} />
+        <Stat k="ROI" v={p.roi === null ? '–' : fmtPct(p.roi)} />
+      </div>
+      {p.settled < 30 && <div className="muted" style={{ fontSize: 12.5 }}>ตัวอย่างยังน้อย (ต้องมีอย่างน้อย 30 รายการ) จึงยังสรุปคุณภาพโมเดลครึ่งแรกไม่ได้ ข้อมูลตัวอย่างสังเคราะห์ถูกตัดออก</div>}
     </div>
   );
 }
