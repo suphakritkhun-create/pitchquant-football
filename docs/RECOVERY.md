@@ -8,3 +8,12 @@
 - [x] build + flow + overflow audit
 - [ ] Real out-of-sample backtest (needs >= 30 real settled records from the user)
 Run: `node --import tsx --test tests/*.test.ts` then `node scripts/build.mjs`.
+
+# 3.0 checklist
+- [x] teamdb.ts + Teams page + backup/restore
+- [x] movement.ts + Results panel
+- [x] firstHalf.ts + form fields + Results card + performance card
+- [x] baccarat.ts + Baccarat page
+- [x] tests: 80 passing; layouts 390/768/1280 checked
+- [x] stats sync from last-10 rows; baccarat analysis engine
+- [ ] real backtest (needs user's settled data)
